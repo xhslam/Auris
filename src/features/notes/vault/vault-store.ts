@@ -1,4 +1,4 @@
-import { buildBacklinksIndex } from "@/features/notes/documents/backlinks";
+import { buildBacklinksIndex, hasSameBacklinkInputs } from "@/features/notes/documents/backlinks";
 import {
   getParsedDocumentCount,
   loadNoteDocument,
@@ -102,8 +102,6 @@ export function createVaultStore(
   const rootId = storeOptions?.rootId ?? client.rootPath ?? "vault";
   const generation = storeOptions?.generation ?? 1;
   let revision = 0;
-  let cachedDocumentsVersion = 0;
-  let lastPublishedCacheVersion = -1;
 
   let snapshot: VaultSnapshot = {
     backlinks: {},
@@ -156,22 +154,31 @@ export function createVaultStore(
   function publish(entries: VaultEntry[]) {
     revision += 1;
     const documents: NoteDocument[] = [];
+    let backlinksNeedRebuild = false;
     for (const entry of entries) {
-      const cached = documentCache.get(entry.path);
-      if (cached) {
-        documents.push(cached.document);
+      const document = documentCache.get(entry.path)?.document;
+      if (!document) continue;
+
+      // Lookup collisions are resolved by first match, so preserve document order
+      // as well as the inputs of each changed Markdown document.
+      if (!backlinksNeedRebuild) {
+        const previous = snapshot.documents[documents.length];
+        if (previous !== document && (
+          previous?.path !== document.path ||
+          previous.formatId !== document.formatId ||
+          (document.formatId === "markdown" && !hasSameBacklinkInputs(previous, document))
+        )) {
+          backlinksNeedRebuild = true;
+        }
       }
+      documents.push(document);
     }
 
     let backlinks = snapshot.backlinks;
-    if (
-      cachedDocumentsVersion !== lastPublishedCacheVersion ||
-      Object.keys(backlinks).length === 0
-    ) {
+    if (backlinksNeedRebuild || documents.length !== snapshot.documents.length) {
       const markdownDocs = documents.filter((doc) => doc.formatId === "markdown");
       stats.backlinkDocumentVisits += markdownDocs.length * 2;
       backlinks = buildBacklinksIndex(markdownDocs);
-      lastPublishedCacheVersion = cachedDocumentsVersion;
     }
 
     let anyDocumentChanged = false;
@@ -248,12 +255,8 @@ export function createVaultStore(
           mtime: entry.mtime,
           size: entry.size,
         });
-        cachedDocumentsVersion += 1;
       } else {
-        if (documentCache.has(path)) {
-          documentCache.delete(path);
-          cachedDocumentsVersion += 1;
-        }
+        documentCache.delete(path);
       }
     });
   }
@@ -273,7 +276,6 @@ export function createVaultStore(
     documentCache.forEach((_cached, path) => {
       if (!editablePaths.has(path)) {
         documentCache.delete(path);
-        cachedDocumentsVersion += 1;
       }
     });
 
