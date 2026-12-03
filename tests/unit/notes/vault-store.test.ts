@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildBacklinksIndex } from "@/features/notes/documents/backlinks";
 import { createVaultStore } from "@/features/notes/vault/vault-store";
 import type { VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
 
@@ -462,6 +463,49 @@ describe("vault-store", () => {
     // Normal refresh without loadAll should NOT reset fullyIndexed to false
     await store.refresh();
     expect(store.isFullyIndexed()).toBe(true);
+  });
+
+  it("reuses backlinks for a body-only save even when the edited note has incoming links", async () => {
+    const client = createClient();
+    const store = createVaultStore(client);
+    const before = await store.refresh({ loadAll: true });
+    store.resetDebugStats();
+    await client.writeFile("notes/grammar.md", "# Grammar\n\nNew body text");
+    const after = await store.refresh({ eagerPaths: ["notes/grammar.md"] });
+
+    expect(after.documents.find((doc) => doc.path === "notes/grammar.md")).toMatchObject({
+      rawSource: "# Grammar\n\nNew body text",
+      parsed: { backlinks: ["notes/daily.md"] },
+    });
+    expect(after.backlinks).toBe(before.backlinks);
+    expect(store.getDebugStats()).toMatchObject({ backlinkDocumentVisits: 0, parsedDocumentCount: 1, readFileCalls: 1 });
+  });
+
+  it("updates backlinks on external link, alias, title, rename and deletion changes", async () => {
+    const client = createClient();
+    const store = createVaultStore(client);
+    await store.refresh({ loadAll: true });
+
+    const refreshAndCompare = async () => {
+      const next = await store.refresh();
+      expect(next.backlinks).toEqual(buildBacklinksIndex(next.documents.filter((doc) => doc.formatId === "markdown")));
+      return next.backlinks;
+    };
+
+    await client.writeFile("notes/daily.md", "# Daily Review\n\n[[Alternate]]");
+    expect((await refreshAndCompare())["notes/grammar.md"]).toEqual([]);
+    await client.writeFile("notes/grammar.md", "---\naliases: [Alternate]\n---\n# Grammar\n\nCore note");
+    expect((await refreshAndCompare())["notes/grammar.md"]).toEqual(["notes/daily.md"]);
+    await client.writeFile("notes/grammar.md", "# Alternate\n\nNow matched by title");
+    expect((await refreshAndCompare())["notes/grammar.md"]).toEqual(["notes/daily.md"]);
+    await client.writeFile("notes/grammar.md", "# Grammar again\n\nNo longer matched");
+    expect((await refreshAndCompare())["notes/grammar.md"]).toEqual([]);
+    await client.renameEntry("notes/grammar.md", "notes/alternate.md");
+    const renamed = await store.refresh({ eagerPaths: ["notes/alternate.md"] });
+    expect(renamed.backlinks["notes/alternate.md"]).toEqual(["notes/daily.md"]);
+    expect(renamed.backlinks).not.toHaveProperty("notes/grammar.md");
+    await client.deleteEntry("notes/alternate.md");
+    expect(Object.hasOwn(await refreshAndCompare(), "notes/alternate.md")).toBe(false);
   });
 
   it("skips rebuilding backlinks if documents have not changed", async () => {

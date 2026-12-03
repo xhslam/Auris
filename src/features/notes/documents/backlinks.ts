@@ -159,6 +159,25 @@ export function createWikiLinkResolver(documents: NoteDocument[]) {
 
 export type WikiLinkResolver = ReturnType<typeof createWikiLinkResolver>;
 
+/** A Markdown note affects the index only through its lookup keys and outgoing targets. */
+export function hasSameBacklinkInputs(previous: NoteDocument, next: NoteDocument): boolean {
+  if (previous.path !== next.path || previous.parsed.title !== next.parsed.title) {
+    return false;
+  }
+
+  const oldAliases = getFrontmatterAliases(previous);
+  const newAliases = getFrontmatterAliases(next);
+  if (oldAliases.length !== newAliases.length ||
+      !oldAliases.every((alias, index) => alias === newAliases[index])) {
+    return false;
+  }
+
+  const oldLinks = previous.parsed.links;
+  const newLinks = next.parsed.links;
+  return oldLinks.length === newLinks.length &&
+    oldLinks.every((link, index) => link.target === newLinks[index].target);
+}
+
 export function buildBacklinksIndex(documents: NoteDocument[]) {
   const lookup = buildTargetLookup(documents);
   const backlinks = Object.fromEntries(documents.map((document) => [document.path, [] as string[]]));
