@@ -51,7 +51,7 @@ const { createNotesMcpBridge } = require("../../../electron/notes-mcp-bridge.cjs
 };
 
 describe("notes MCP bridge discovery", () => {
-  it.each([false, true])("routes Review requests and requires verified clients for creation (verified=%s)", async verified => {
+  it.each([false, true])("routes Review requests and requires verified clients for writes and private reads (verified=%s)", async verified => {
     const writeDiscovery = vi.fn();
     const rendererSend = vi.fn((_channel: string, payload: { bridgeRequestId: string; request: unknown }) => {
       bridge.resolveRequest(payload.bridgeRequestId, { received: payload.request });
@@ -73,12 +73,13 @@ describe("notes MCP bridge discovery", () => {
       const read = await waitForMessage(socket, () => socket.send(JSON.stringify({ id: "review-read", method: "review.mcp.action", params: { action: "list_projects" } })));
       expect(read).toMatchObject({ result: { received: { method: "review.mcp.action", params: { action: "list_projects" } } } });
       rendererSend.mockClear();
-      for (const action of ["create_project", "create_knowledge_point", "unknown_action"]) {
+      const gated = ["create_project", "create_knowledge_point", "create_review_task", "get_daily_evaluation", "list_today_pending_notes", "unknown_action"];
+      for (const action of gated) {
         const response = await waitForMessage(socket, () => socket.send(JSON.stringify({ id: action, method: "review.mcp.action", params: { action, name: "X" } })));
         if (verified) expect(response).toMatchObject({ result: { received: { method: "review.mcp.action" } } });
         else expect(response).toMatchObject({ error: { code: 403 } });
       }
-      expect(rendererSend).toHaveBeenCalledTimes(verified ? 3 : 0);
+      expect(rendererSend).toHaveBeenCalledTimes(verified ? gated.length : 0);
     } finally { socket.close(); bridge.close(); }
   });
 

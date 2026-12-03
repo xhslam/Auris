@@ -1,12 +1,18 @@
 import { z } from "zod";
 import { parseReviewToolInput, reviewDateSchema } from "../../../electron/mcp/review-tool-contract.mjs";
 import {
-  createKnowledgePoint, createProject, currentCycleFor, refreshReviewStatuses, toLocalDateKey,
+  addCalendarDays, createKnowledgePoint, createProject, currentCycleFor, refreshReviewStatuses, STAGE_OFFSETS, toLocalDateKey,
   type OutputReviewState,
 } from "@/features/output-review/output-review-model";
 import {
   OUTPUT_REVIEW_STORAGE_EVENT, OUTPUT_REVIEW_STORAGE_KEY, readOutputReviewStateResult,
 } from "@/features/output-review/output-review-storage";
+import { getTodayPendingNotes } from "@/features/note-review/note-review-model";
+import { readNoteReviewState } from "@/features/note-review/note-review-storage";
+import { readDailyJournalEvaluation, type DailyEvaluationVault } from "@/components/review/daily-journal-source";
+
+const DEFAULT_TASK_PROJECT = "每日回顾";
+const MAX_EVALUATION_LENGTH = 32_768;
 
 // Validate before a read-modify-write. A malformed record must never cause an
 // apparently empty state to replace the user's existing Review data.
@@ -70,9 +76,30 @@ export function executeReviewMcpRequest(
   request: { method: string; params?: unknown },
   storage: Storage | null,
   now = new Date(),
+  vault?: DailyEvaluationVault,
 ): unknown {
   if (request.method !== "review.mcp.action") throw new Error("Unsupported Review MCP method.");
   const input = parseReviewToolInput(request.params);
+  const today = toLocalDateKey(now);
+  if (input.action === "get_daily_evaluation") {
+    const date = input.date!;
+    return readDailyJournalEvaluation(vault, date).then(result => {
+      if (result.status !== "found") return { date, status: result.status };
+      const truncated = result.markdown.length > MAX_EVALUATION_LENGTH;
+      const markdown = truncated
+        ? result.markdown.slice(0, MAX_EVALUATION_LENGTH).replace(/[\uD800-\uDBFF]$/u, "")
+        : result.markdown;
+      return { date, status: result.status, markdown, truncated };
+    });
+  }
+  if (input.action === "list_today_pending_notes") {
+    if (!storage) throw new Error("REVIEW_STORAGE_UNAVAILABLE");
+    const { items, ...page } = paginate(getTodayPendingNotes(readNoteReviewState(storage), today), input);
+    return { date: today, ...page, notes: items.map(item => ({
+      id: item.id, title: item.noteTitle, scheduled_date: item.scheduledDate,
+      status: item.status, overdue: item.scheduledDate < today,
+    })) };
+  }
   const state = readReviewMcpState(storage);
   if (input.action === "create_project") {
     const next = createProject(state, { name: input.name!, description: input.description }, now);
@@ -80,16 +107,27 @@ export function executeReviewMcpRequest(
     if (next !== state) persistReviewMcpState(storage!, next);
     return { created: next !== state, project };
   }
-  if (input.action === "create_knowledge_point") {
-    if (!state.projects.some(project => project.id === input.project_id)) throw new Error("PROJECT_NOT_FOUND");
-    const next = createKnowledgePoint(state, {
-      projectId: input.project_id!, title: input.title!, startDate: input.start_date ?? toLocalDateKey(now),
-      description: input.description, materialUrl: input.material_url, reviewReason: input.review_reason,
+  if (input.action === "create_knowledge_point" || input.action === "create_review_task") {
+    const firstReviewDate = input.action === "create_review_task" ? input.first_review_date ?? today : null;
+    const startDate = firstReviewDate ? addCalendarDays(firstReviewDate, -STAGE_OFFSETS.day1) : input.start_date ?? today;
+    if (!reviewDateSchema.safeParse(startDate).success || !reviewDateSchema.safeParse(addCalendarDays(startDate, STAGE_OFFSETS.day7)).success) {
+      throw new Error("REVIEW_DATE_OUT_OF_RANGE: all cycle dates must fit YYYY-MM-DD.");
+    }
+    const withProject = firstReviewDate && !input.project_id
+      ? createProject(state, { name: DEFAULT_TASK_PROJECT }, now) : state;
+    const project = input.project_id ? withProject.projects.find(item => item.id === input.project_id)
+      : firstReviewDate ? withProject.projects.find(item => item.name === DEFAULT_TASK_PROJECT) : undefined;
+    if (!project) throw new Error("PROJECT_NOT_FOUND");
+    const next = createKnowledgePoint(withProject, {
+      projectId: project.id, title: input.title!, startDate,
+      description: input.action === "create_review_task" ? input.content : input.description,
+      materialUrl: input.material_url, reviewReason: input.review_reason,
       difficulty: input.difficulty, tags: input.tags, notes: input.notes,
     }, now);
     const point = next.knowledgePoints[next.knowledgePoints.length - 1];
     persistReviewMcpState(storage!, next);
-    return { created: true, knowledge_point: point, cycle: currentCycleFor(next, point.id) };
+    return { created: true, knowledge_point: point, cycle: currentCycleFor(next, point.id),
+      ...(firstReviewDate ? { first_review_date: firstReviewDate, project } : {}) };
   }
   const query = input as import("../../../electron/mcp/review-tool-contract.mjs").ReviewReadInput;
   const live = refreshReviewStatuses(state, toLocalDateKey(now));

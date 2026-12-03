@@ -37,8 +37,8 @@ The server exposes nine composite tools. The existing `auris-notes` server ID an
 | `auris_browser` | see browser docs | Control the desktop browser under lease + approval. Requires a separate Settings toggle. |
 | `auris_workflow` | `list`…`cancel`, `resume` | Start/inspect `nia_yaml` and `browser_markdown` runs. `resume` is browser_markdown-only after confirm/goal/approval pauses. |
 
-| `auris_review_read` | `list_projects`, `list_knowledge_points`, `get_knowledge_point` | Query the latest persisted Review state; point detail includes review cycles. |
-| `auris_review` | `create_project`, `create_knowledge_point` | Add local projects and knowledge points using the existing Day 1/2/4/7 schedule. No edit, delete, completion or archive actions. |
+| `auris_review_read` | `list_projects`, `list_knowledge_points`, `get_knowledge_point`, `get_daily_evaluation`, `list_today_pending_notes` | Query Review state, a dated journal evaluation, or today's unfinished notes. |
+| `auris_review` | `create_project`, `create_knowledge_point`, `create_review_task` | Add projects and scheduled review items. No edit, delete, completion or archive actions. |
 
 ## Review tools
 
@@ -92,6 +92,16 @@ Only `project_id` and `title` are required. Omitted `start_date` defaults to the
 ```
 
 The detail returns `knowledge_point`, its `project` and `cycles`. The first list can omit `project_id` to query all projects.
+
+### Daily Review (每日回顾)
+
+These actions use the existing `auris-notes` connection; no separate server is needed. All three require a verified, installed MCP client. If your current integration reports a credential error, repair it through Auris Settings or use your client's secure credential UI.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `auris_review` | `{"action":"create_review_task","title":"复习特征值","content":"不看笔记推导定义，完成练习 3","first_review_date":"2026-11-29"}` | Creates a knowledge point in the Review plan. The first review is scheduled for the specified date (local today if omitted); the remaining reviews follow the existing Day 1/2/4/7 cycle. Pass `project_id` to select an existing project, or omit it to use/create `每日回顾`. |
+| `auris_review_read` | `{"action":"get_daily_evaluation","date":"2026-11-28"}` | Reads only the `具体评价` / `每日评价` section in `daily/YYYY-MM-DD.md` in the selected vault (or `YYYY-MM-DD.md` if `daily` itself is open). Returns `found`, `vault_not_selected`, `journal_not_found`, or `evaluation_not_found`. A long result sets `truncated`. |
+| `auris_review_read` | `{"action":"list_today_pending_notes","limit":50}` | Lists today's unfinished and overdue notes. Returns IDs, titles, scheduled dates and statuses, not note bodies. Supports `offset` and `limit`. |
 
 ### Review safety and recovery
 

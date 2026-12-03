@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { PlusIcon, SearchIcon } from "@/components/auris-ui/auris-icons";
 import { NoteReviewCard } from "./note-review-card";
-import type { NoteReviewItem, NoteReviewState, NoteReviewStatus } from "@/features/note-review/note-review-model";
+import { getTodayPendingNotes, type NoteReviewItem, type NoteReviewState, type NoteReviewStatus } from "@/features/note-review/note-review-model";
 import type { NotesStorage } from "@/features/notes/note-types";
 import "./note-review.css";
 
@@ -37,13 +37,7 @@ export function NotesReviewView({
     let list = state.items;
 
     if (filter === "today_pending") {
-      list = list.filter(
-        (item) =>
-          item.scheduledDate &&
-          (item.scheduledDate === today || item.scheduledDate < today) &&
-          item.status !== "reviewed" &&
-          item.status !== "mastered",
-      );
+      list = getTodayPendingNotes(state, today);
     } else if (filter === "reviewed") {
       list = list.filter((item) => item.status === "reviewed" || item.status === "mastered");
     } else if (filter === "spaced") {
@@ -60,7 +54,7 @@ export function NotesReviewView({
     }
 
     return list;
-  }, [state.items, filter, search, today]);
+  }, [state, filter, search, today]);
 
   const stats = useMemo(() => {
     const total = state.items.length;

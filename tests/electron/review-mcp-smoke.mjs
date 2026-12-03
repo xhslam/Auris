@@ -32,6 +32,10 @@ async function main() {
   const vault = path.join(temporary, "vault");
   fs.mkdirSync(userData); fs.mkdirSync(vault);
   fs.writeFileSync(path.join(vault, "fixture.md"), "# MCP Smoke\n\nKeep this note unchanged.\n");
+  fs.mkdirSync(path.join(vault, "daily"));
+  const journalPath = path.join(vault, "daily", "2026-10-19.md");
+  const journal = "## 原始记录\n不返回的隐私\n\n## 每日评价\n\n掌握了特征值。\n\n## 后续\n不返回的计划";
+  fs.writeFileSync(journalPath, journal);
   fs.writeFileSync(path.join(userData, "shadowing-desktop-config.json"), JSON.stringify({
     vaultPath: vault, knownVaultRoots: [vault], pluginsEnabled: {},
     mcp: { enabled: true, startOnLaunch: true, autoApproveEdits: false },
@@ -88,7 +92,7 @@ async function main() {
     assert.equal(reused.project.id, created.project.id);
     const point = await call("auris_review", { action: "create_knowledge_point", project_id: created.project.id, title: "特征值与特征向量", start_date: "2026-10-19", notes: "桌面验收" });
     assert.deepEqual(point.cycle.events.map(event => event.currentPlannedDate), ["2026-10-20", "2026-10-21", "2026-10-23", "2026-10-26"]);
-    await page.getByRole("button", { name: /^全部$/ }).click();
+    await page.getByRole("button", { name: /^全部条目 \d+$/ }).click();
     await expect(page.getByText("特征值与特征向量", { exact: true }).first()).toBeVisible();
     await page.screenshot({ path: path.join(out, "review-created.png") });
     evidence.checks.push("project creation/reuse, point creation, four dates, live Review UI");
@@ -108,15 +112,31 @@ async function main() {
     assert(!JSON.stringify(notes.structuredContent).includes("Unsupported Review"));
     evidence.checks.push("Review creation while Notes is mounted; Notes request isolation");
     await page.goto(origin);
-    await page.getByRole("button", { name: /^全部$/ }).click();
+    await page.getByRole("button", { name: /^全部条目 \d+$/ }).waitFor();
+    const task = await call("auris_review", { action: "create_review_task", title: "每日回顾任务", content: "不看笔记完成练习 3" });
+    assert.equal(task.knowledge_point.description, "不看笔记完成练习 3");
+    assert.equal(task.first_review_date, task.cycle.events[0].currentPlannedDate);
+    await expect(page.getByText(/今日还剩 [1-9]\d* 项/)).toBeVisible();
+    await page.getByRole("button", { name: /^全部条目 \d+$/ }).click();
+    await expect(page.getByRole("button", { name: /每日回顾任务/ }).first()).toBeVisible();
     await expect(page.getByText("Notes 中创建", { exact: true }).first()).toBeVisible();
     const queried = await call("auris_review_read", { action: "list_knowledge_points", project_id: created.project.id });
     assert.equal(queried.total, 2);
     const detail = await call("auris_review_read", { action: "get_knowledge_point", knowledge_point_id: point.knowledge_point.id });
     assert.equal(detail.cycles.length, 1);
     const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("auris.output-review.v1")));
-    assert.equal(persisted.knowledgePoints.length, 2);
-    assert.equal(persisted.cycles.length, 2);
+    assert.equal(persisted.knowledgePoints.length, 3);
+    assert.equal(persisted.cycles.length, 3);
+    const evaluation = await call("auris_review_read", { action: "get_daily_evaluation", date: "2026-10-19" });
+    assert.deepEqual(evaluation, { date: "2026-10-19", status: "found", markdown: "掌握了特征值。", truncated: false });
+    await page.evaluate(date => localStorage.setItem("auris.note-review.v1", JSON.stringify({version: 1, items: [
+      { id: "p", noteTitle: "待复习笔记", scheduledDate: date, status: "pending", notePreview: "不返回正文" },
+      { id: "r", noteTitle: "已复习笔记", scheduledDate: date, status: "reviewed" },
+    ]})), task.first_review_date);
+    const pending = await call("auris_review_read", { action: "list_today_pending_notes" });
+    assert.deepEqual(pending.notes, [{ id: "p", title: "待复习笔记", scheduled_date: task.first_review_date, status: "pending", overdue: false }]);
+    assert.equal(fs.readFileSync(journalPath, "utf8"), journal);
+    evidence.checks.push("task is due today and visible in Review; read only dated evaluation and pending note metadata");
     assert.equal(fs.readFileSync(path.join(vault, "fixture.md"), "utf8"), "# MCP Smoke\n\nKeep this note unchanged.\n");
     evidence.checks.push("reload persistence, project filter, detail cycles; note unchanged");
     assert.deepEqual(evidence.rendererErrors, []);

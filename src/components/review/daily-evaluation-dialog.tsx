@@ -7,7 +7,7 @@ import rehypeStringify from "rehype-stringify";
 import remarkRehype from "remark-rehype";
 import { parseNotesMarkdownAst } from "@/features/notes/markdown/notes-markdown-dialect";
 import { unified } from "unified";
-import { getDailyJournalPrefix } from "./daily-journal-source";
+import { readDailyJournalEvaluation } from "./daily-journal-source";
 import { getDesktopBridge } from "@/platform/desktop/desktop-runtime";
 
 const evaluationMarkdown = unified()
@@ -21,35 +21,22 @@ const evaluationMarkdown = unified()
 
 function renderEvaluation(markdown: string) {
   const tree = parseNotesMarkdownAst(markdown) as Root;
-  const start = tree.children.findIndex(node => node.type === "heading"
-    && node.children.length === 1
-    && node.children[0].type === "text"
-    && ["具体评价", "每日评价"].includes(node.children[0].value.trim()));
-  const heading = tree.children[start];
-  if (heading?.type !== "heading") return "";
-
-  const end = tree.children.findIndex((node, index) =>
-    index > start && node.type === "heading" && node.depth <= heading.depth);
-  const children = tree.children.slice(start + 1, end === -1 ? undefined : end);
-  const result = evaluationMarkdown.runSync({ type: "root", children });
+  const result = evaluationMarkdown.runSync(tree);
   return evaluationMarkdown.stringify(result).trim();
 }
 
 type Evaluation = { html: string } | { message: string };
 
 async function readEvaluation(date: string): Promise<Evaluation> {
-  const vault = getDesktopBridge()?.vault;
-  const prefix = vault ? await getDailyJournalPrefix(vault) : null;
-  if (!vault || prefix === null) {
+  const result = await readDailyJournalEvaluation(getDesktopBridge()?.vault, date);
+  if (result.status === "vault_not_selected") {
     return { message: "请先在笔记中打开 daily 文件夹或包含它的目录。" };
   }
-
-  const markdown = await vault.readFile(`${prefix}${date}.md`);
-  if (markdown === null) {
+  if (result.status === "journal_not_found") {
     return { message: "当前笔记目录中没有这一天的 daily 日记。" };
   }
 
-  const html = renderEvaluation(markdown);
+  const html = result.status === "found" ? renderEvaluation(result.markdown) : "";
   return html ? { html } : { message: "这篇日记还没有填写评价。" };
 }
 

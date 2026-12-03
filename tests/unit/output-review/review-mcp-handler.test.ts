@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { executeReviewMcpRequest } from "@/features/output-review/review-mcp-handler";
 import { OUTPUT_REVIEW_STORAGE_EVENT, OUTPUT_REVIEW_STORAGE_KEY } from "@/features/output-review/output-review-storage";
+import { NOTE_REVIEW_STORAGE_KEY } from "@/features/note-review/note-review-storage";
 
 const now = new Date(2026, 9, 19, 17, 30);
 const call = (params: unknown, storage: Storage | null = window.localStorage) =>
@@ -37,6 +38,43 @@ describe("Review MCP persistence and scheduling", () => {
     } finally { window.removeEventListener(OUTPUT_REVIEW_STORAGE_EVENT, listener); }
   });
 
+  it("writes task content and schedules the first review today or on the chosen date", () => {
+    expect(call({ action: "create_review_task", title: "特征值", content: "不看笔记推导定义" })).toMatchObject({
+      created: true, first_review_date: "2026-10-19", project: { name: "每日回顾" },
+      knowledge_point: { title: "特征值", description: "不看笔记推导定义" },
+      cycle: { events: ["19", "20", "22", "25"].map(day => ({ currentPlannedDate: `2026-10-${day}` })) },
+    });
+    const projectId = state().projects[0].id;
+    expect(call({ action: "create_review_task", title: "特征向量", content: "做练习", first_review_date: "2026-11-01", project_id: projectId })).toMatchObject({ first_review_date: "2026-11-01" });
+    expect(state().projects).toHaveLength(1);
+    expect(state().knowledgePoints).toHaveLength(2);
+  });
+
+  it("lists today's unfinished and overdue notes without returning their text", () => {
+    const fixture = (noteTitle: string, scheduledDate: string, status: string) => ({ id: noteTitle, noteTitle, scheduledDate, status, notePreview: "do not include" });
+    window.localStorage.setItem(NOTE_REVIEW_STORAGE_KEY, JSON.stringify({ version: 1, items: [
+      fixture("今日", "2026-10-19", "pending"), fixture("逾期", "2026-10-18", "needs_practice"),
+      fixture("已完成", "2026-10-19", "reviewed"), fixture("已掌握", "2026-10-19", "mastered"),
+      fixture("未来", "2026-10-20", "pending"), fixture("移除", "", "pending"),
+    ] }));
+    const result = call({ action: "list_today_pending_notes", limit: 1, offset: 1 });
+    expect(result).toEqual({ date: "2026-10-19", total: 2, offset: 1, limit: 1, next_offset: null,
+      notes: [{ id: "逾期", title: "逾期", scheduled_date: "2026-10-18", status: "needs_practice", overdue: true }] });
+  });
+
+  it.each([["Personal", "daily/"], ["daily", ""]])("reads only the evaluation section from vault %s", async (directoryName, prefix) => {
+    const vault = {
+      getDirectoryInfo: vi.fn(async () => ({ directoryName, hasVault: true, pluginDirectory: null, vaultPath: "/vault" })),
+      readFile: vi.fn<(path: string) => Promise<string | null>>(async () => "# 隐私\n不要返回\n\n## 具体评价\n\n**很好**\n\n### 小结\n稳步前进\n\n## 其他\n不属于评价"),
+    };
+    const read = () => executeReviewMcpRequest({ method: "review.mcp.action", params: { action: "get_daily_evaluation", date: "2026-10-19" } }, null, now, vault);
+    expect(await read()).toEqual({ date: "2026-10-19", status: "found", markdown: "**很好**\n\n### 小结\n稳步前进", truncated: false });
+    expect(vault.readFile).toHaveBeenCalledExactlyOnceWith(`${prefix}2026-10-19.md`);
+    vault.readFile.mockResolvedValueOnce(null).mockResolvedValueOnce("```md\n## 每日评价\n伪造标题\n```");
+    expect(await read()).toMatchObject({ status: "journal_not_found" });
+    expect(await read()).toMatchObject({ status: "evaluation_not_found" });
+  });
+
   it("reads latest persisted state between calls and paginates/filter points", () => {
     call({ action: "create_project", name: "数学" });
     const projectId = state().projects[0].id;
@@ -57,6 +95,12 @@ describe("Review MCP persistence and scheduling", () => {
     { action: "list_projects", offset: -1 },
     { action: "get_knowledge_point" },
     { action: "delete_project", project_id: "anything" },
+    { action: "create_review_task", title: "X", content: "  " },
+    { action: "create_review_task", title: "X", content: "X", first_review_date: "2026-02-30" },
+    { action: "create_review_task", title: "X", content: "X", project_id: "missing" },
+    { action: "get_daily_evaluation", date: "../private" },
+    { action: "get_daily_evaluation" },
+    { action: "list_today_pending_notes", date: "2026-10-19" },
     { action: "create_project", name: "X", force: true },
   ])("rejects invalid input without writes: %j", params => {
     expect(() => call(params)).toThrow();

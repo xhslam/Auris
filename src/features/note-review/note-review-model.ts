@@ -130,6 +130,12 @@ export function getTodayNoteReviewQueue(state: NoteReviewState, today: string): 
   });
 }
 
+export function getTodayPendingNotes(state: NoteReviewState, today: string) {
+  return getTodayNoteReviewQueue(state, today).filter(
+    item => item.status === "pending" || item.status === "needs_practice",
+  );
+}
+
 export function getTodayNoteReviewMetrics(state: NoteReviewState, today: string) {
   const queue = getTodayNoteReviewQueue(state, today);
   const completedToday = queue.filter(

@@ -21,7 +21,9 @@ const READ_ONLY_BROWSER_ACTIONS = new Set([
   "wait",
   "wait_for",
 ]);
-const READ_ONLY_REVIEW_ACTIONS = new Set(["list_projects", "list_knowledge_points", "get_knowledge_point"]);
+// Preserve legacy access to existing actions. Daily evaluation and pending
+// note metadata are private reads and require an installed client credential.
+const LEGACY_REVIEW_ACTIONS = new Set(["list_projects", "list_knowledge_points", "get_knowledge_point"]);
 const READ_ONLY_WORKFLOW_ACTIONS = new Set([
   "get_state",
   "inspect",
@@ -47,7 +49,7 @@ function createUnverifiedPrincipal() {
 
 function requiresVerifiedPrincipal(payload) {
   if (payload.method === "review.mcp.action") {
-    return !READ_ONLY_REVIEW_ACTIONS.has(payload.params?.action);
+    return !LEGACY_REVIEW_ACTIONS.has(payload.params?.action);
   }
   if (MUTATING_NOTES_METHODS.has(payload.method)) return true;
   if (payload.method === "notes.mcp.document") {
