@@ -105,6 +105,36 @@ describe("useNotesDocuments save integrity", () => {
     } finally { loadSpy.mockRestore(); }
   });
 
+  it("lets a clean saved editor adopt an external same-fingerprint snapshot and saves against it", async () => {
+    const saved = "# Daily\n\nSaved A";
+    const remote = "# Daily\n\nSaved B";
+    const next = "# Daily\n\nNext";
+    let disk = ORIGINAL_SOURCE;
+    const client = createClient({
+      readFile: vi.fn(async () => disk),
+      writeFile: vi.fn(async (_path, source) => { disk = source; }),
+    });
+    const workspace = createWorkspace();
+    const refreshSnapshot = vi.fn(async () => null);
+    const { result, rerender } = renderHook(({ snapshot }) => useNotesDocuments({
+      client, snapshot, workspace, refreshSnapshot, searchQuery: "", setErrorMessage: vi.fn(), setWorkspace: vi.fn(),
+    }), { initialProps: { snapshot: createSnapshot() } });
+
+    act(() => result.current.handleDocumentChange(NOTE_PATH, saved));
+    await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(disk).toBe(saved);
+    // The save acknowledgement alone must not flash the preceding disk text.
+    expect(result.current.activeDocument?.rawSource).toBe(saved);
+    rerender({ snapshot: createSnapshot(saved) });
+    disk = remote;
+    rerender({ snapshot: createSnapshot(remote) });
+    await waitFor(() => expect(result.current.activeDocument?.rawSource).toBe(remote));
+    act(() => result.current.handleDocumentChange(NOTE_PATH, next));
+    await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(disk).toBe(next);
+    expect(result.current.writeConflict).toBeNull();
+  });
+
   it("keeps edits arriving while saved-draft cleanup is awaiting IO", async () => {
     let diskSource = ORIGINAL_SOURCE;
     const client = createClient({ readFile: vi.fn(async () => diskSource), writeFile: vi.fn(async (_path, source) => { diskSource = source; }) });

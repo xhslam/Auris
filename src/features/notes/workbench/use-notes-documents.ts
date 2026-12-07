@@ -178,6 +178,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   } = input;
   const deriveTimerRef = useRef<Map<string, number>>(new Map());
   const saveBaselineRef = useRef<Map<string, string | null>>(new Map());
+  const awaitingSavedSnapshotRef = useRef(new Map<string, { previousSource: string | null }>());
   const saveMetaRef = useRef<Map<string, NoteSaveMeta>>(new Map());
   const dirtyPathsRef = useRef<Record<string, boolean>>({});
   const documentsRef = useRef<NoteDocument[]>([]);
@@ -373,6 +374,30 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     };
   }, [setErrorMessage]);
 
+  const adoptCleanDiskDocument = useCallback((document: NoteDocument) => {
+    const { path, rawSource } = document;
+    if (dirtyPathsRef.current[path]) return;
+    const meta = saveMetaRef.current.get(path);
+    if (!meta) return;
+    const awaiting = awaitingSavedSnapshotRef.current.delete(path);
+    if (saveBaselineRef.current.has(path)) saveBaselineRef.current.set(path, rawSource);
+    saveMetaRef.current.set(path, { ...meta, isMissing: false, lastDiskContent: rawSource, savedContent: rawSource });
+
+    const local = liveDocumentsRef.current[path];
+    // A rename can briefly project a document before the listing catches up.
+    // Do not discard it just because an older snapshot still has the same path.
+    if (!local || (!awaiting && local.rawSource !== rawSource)) return;
+    const timer = deriveTimerRef.current.get(path);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      deriveTimerRef.current.delete(path);
+    }
+    const next = { ...liveDocumentsRef.current };
+    delete next[path];
+    liveDocumentsRef.current = next;
+    startTransition(() => setLiveDocuments(next));
+  }, []);
+
   useEffect(() => {
     if (snapshot.rootPath !== client.rootPath || snapshot.generatedAt === new Date(0).toISOString()) return;
     const currentDirtyPaths = dirtyPathsRef.current;
@@ -399,12 +424,15 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       }
 
       if (!isDirty) {
-        saveMetaRef.current.set(document.path, {
-          ...existing,
-          isMissing: false,
-          lastDiskContent: document.rawSource,
-          savedContent: document.rawSource,
-        });
+        const awaiting = awaitingSavedSnapshotRef.current.get(document.path);
+        // The dirty flag flips at write completion, before the disk reread.
+        // An already-rendered pre-save snapshot must not be shown or become
+        // the baseline for the next edit while we wait for that reread.
+        if (awaiting && document.rawSource === awaiting.previousSource &&
+          document.rawSource !== existing.savedContent) return;
+        if (!awaiting && liveDocumentsRef.current[document.path] &&
+          liveDocumentsRef.current[document.path]?.rawSource !== document.rawSource) return;
+        adoptCleanDiskDocument(document);
         return;
       }
 
@@ -461,7 +489,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         isMissing: true,
       });
     });
-  }, [client.rootPath, dirtyPaths, snapshot.documents, snapshot.entries, snapshot.generatedAt, snapshot.rootPath]);
+  }, [adoptCleanDiskDocument, client.rootPath, dirtyPaths, snapshot.documents, snapshot.entries, snapshot.generatedAt, snapshot.rootPath]);
 
   const previousBacklinksIndexRef = useRef<Record<string, string[]>>({});
   const previousDerivedDocumentsRef = useRef<Map<string, NoteDocument>>(new Map());
@@ -716,6 +744,10 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
             return { persistedSource: result.normalizedSource, status: "saved" };
           }
           const hasNewerLocalSource = hasNewerSource();
+          const awaiting = !hasNewerLocalSource && liveDocumentsRef.current[path]
+            ? { previousSource: baselineExpected }
+            : null;
+          if (awaiting) awaitingSavedSnapshotRef.current.set(path, awaiting);
           dirtyPathsRef.current = { ...dirtyPathsRef.current };
           if (hasNewerLocalSource) dirtyPathsRef.current[path] = true;
           else delete dirtyPathsRef.current[path];
@@ -724,7 +756,16 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           void refreshSnapshot({
             ...(client.statEntry ? { changedPaths: [path] } : {}),
             showLoading: false,
-          });
+          }).then((observed) => {
+            // An external editor can restore the pre-save bytes before this
+            // reread. In that case no new React snapshot may be necessary, but
+            // the returned disk projection still supersedes the clean overlay.
+            if (!awaiting || awaitingSavedSnapshotRef.current.get(path) !== awaiting ||
+                !isCurrentSaveTarget(saveClaim) || !observed || observed.rootPath !== client.rootPath) return;
+            const disk = findDocumentByPath(observed.documents, path);
+            if (disk) adoptCleanDiskDocument(disk);
+          }).catch(() => {});
+
 
           return {
             persistedSource: result.normalizedSource,
@@ -759,7 +800,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         }
       }
     },
-    [client, refreshSnapshot, setErrorMessage],
+    [adoptCleanDiskDocument, client, refreshSnapshot, setErrorMessage],
   );
 
   const clearPendingDerivation = useCallback((path: string) => {
@@ -820,6 +861,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         recoveryPendingDraftRef.current.delete(path);
         void clearNotesRecoveryDraft(path, client.rootPath);
         saveBaselineRef.current.delete(path);
+        awaitingSavedSnapshotRef.current.delete(path);
         saveMetaRef.current.delete(path);
         delete dirtyPathsRef.current[path];
       });
@@ -884,6 +926,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         return;
       }
 
+      awaitingSavedSnapshotRef.current.delete(path);
       const expectedRawSource = saveBaselineRef.current.has(path)
         ? (saveBaselineRef.current.get(path) ?? null)
         : (snapshotDocument?.rawSource ?? currentDocument.rawSource);
@@ -1165,6 +1208,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       delete nextLive[oldPath];
       delete nextDirty[oldPath];
       saveBaselineRef.current.delete(oldPath);
+      awaitingSavedSnapshotRef.current.delete(oldPath);
       saveMetaRef.current.delete(oldPath);
       nextLive[write.path] = createNoteDocument({ path: write.path, rawSource: write.rawSource, mtime: null });
       saveBaselineRef.current.set(write.path, baseline);

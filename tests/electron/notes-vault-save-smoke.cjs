@@ -46,11 +46,13 @@ async function main() {
   const common = "vaultsmokeallentries";
   await fsp.writeFile(fixture, `# Vault save smoke\n\n${common} editor-line\n`);
   await fsp.writeFile(beforeRename, `# Rename smoke\n\n${common}\n`);
-  for (let dir = 0; dir < 20; dir++) await fsp.mkdir(path.join(vault, "fixture-" + dir));
+  const corpus = path.join(vault, "fixtures");
+  await fsp.mkdir(corpus);
+  for (let dir = 0; dir < 20; dir++) await fsp.mkdir(path.join(corpus, "fixture-" + dir));
   for (let start = 0; start < 9998; start += 100) {
     await Promise.all(Array.from({ length: Math.min(100, 9998 - start) }, (_, offset) => {
       const n = start + offset;
-      return fsp.writeFile(path.join(vault, "fixture-" + n % 20, "note-" + n + ".md"), `# Note ${n}\n\n${common}\n`);
+      return fsp.writeFile(path.join(corpus, "fixture-" + n % 20, "note-" + n + ".md"), `# Note ${n}\n\n${common}\n`);
     }));
   }
   await fsp.writeFile(path.join(userData, "shadowing-desktop-config.json"), JSON.stringify({
@@ -108,14 +110,29 @@ async function main() {
     const metadata = await fsp.stat(fixture);
     const external = current.replace(saveMarker, externalMarker);
     assert.equal(Buffer.byteLength(external), metadata.size);
+    await zero();
     await fsp.writeFile(fixture, external);
     await fsp.utimes(fixture, metadata.atimeMs / 1000, metadata.mtimeMs / 1000);
     const restored = await fsp.stat(fixture);
     assert.equal(restored.size, metadata.size);
     assert.ok(Math.abs(restored.mtimeMs - metadata.mtimeMs) < 2, "could not preserve the file fingerprint");
-    await expect(editor).toContainText(externalMarker, { timeout: 25_000 });
+    try {
+      await expect(editor).toContainText(externalMarker, { timeout: 25_000 });
+    } finally {
+      evidence.externalCounts = await counts();
+    }
     assert.equal(await fsp.readFile(fixture, "utf8"), external);
     evidence.checks.push("Same-size, same-mtime external edit reached the open editor without a refresh");
+
+    await editor.locator("p").last().click();
+    await editor.press("End");
+    await page.keyboard.insertText(" saved-after-external");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+    await expect.poll(async () => {
+      const source = await fsp.readFile(fixture, "utf8");
+      return source.includes(externalMarker) && source.includes("saved-after-external");
+    }, { timeout: 20_000 }).toBe(true);
+    evidence.checks.push("Saving again uses the refreshed external content as the write baseline");
 
     await searchBox.fill("");
     const tree = page.getByRole("tree").first();

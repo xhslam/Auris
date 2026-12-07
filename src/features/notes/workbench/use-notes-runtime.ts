@@ -166,9 +166,16 @@ export function useNotesRuntime() {
           currentGenerationRef.current !== targetGeneration ||
           currentRootIdRef.current !== targetRootId ||
           (nextSnapshot.revision != null &&
-            nextSnapshot.revision <= committedRevisionRef.current)
+            nextSnapshot.revision < committedRevisionRef.current)
         ) {
           return null;
+        }
+
+        if (nextSnapshot.revision === committedRevisionRef.current) {
+          // A path reread can confirm the existing disk snapshot without
+          // publishing a second revision. The save caller can still retire
+          // its overlay using that observation.
+          return options?.changedPaths ? nextSnapshot : null;
         }
 
         if (nextSnapshot.revision != null) {
