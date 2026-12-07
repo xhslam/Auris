@@ -1,5 +1,5 @@
 import type { DesktopVaultService } from "@/platform/desktop/vault-service";
-import type { VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
+import type { VaultChange, VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
 import { isHiddenVaultPath } from "@/features/notes/vault/vault-path";
 
 export type DesktopVaultClient = VaultClient & {
@@ -37,6 +37,11 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       client.rootPath = info.vaultPath ?? null;
       return info;
     },
+    statEntry: service.statFile ? async (path) => {
+      if (!client.rootPath || isHiddenVaultPath(path)) return null;
+      const record = await service.statFile!(path, client.rootPath);
+      return record ? toVaultEntry(record) : null;
+    } : undefined,
     async listEntries() {
       return (await service.listFiles())
         .map(toVaultEntry)
@@ -74,7 +79,7 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       await service.revealEntry(path);
     },
     rootPath: null,
-    subscribeToChanges(listener: () => void) {
+    subscribeToChanges(listener: (change?: VaultChange) => void) {
       return service.subscribeToChanges(listener);
     },
     async writeFile(path: string, content: string) {

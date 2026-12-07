@@ -638,13 +638,14 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
     createDirectory: (relativePath) => invoke("shadowing:vault:create-directory", relativePath),
     getDirectoryInfo: () => invoke("shadowing:vault:get-directory-info"),
     listFiles: () => invoke("shadowing:vault:list-files"),
+    statFile: (relativePath, expectedRoot) => invoke("shadowing:vault:stat-file", relativePath, expectedRoot),
     moveFile: (fromPath, toPath) => invoke("shadowing:vault:move-file", fromPath, toPath),
     onDidChange: (listener) => {
       if (typeof listener !== "function") {
         return () => undefined;
       }
 
-      const handler = () => listener();
+      const handler = (_event, change) => listener(change);
       ipcRenderer.on(VAULT_CHANGED_CHANNEL, handler);
 
       return () => {

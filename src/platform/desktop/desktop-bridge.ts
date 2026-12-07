@@ -1,3 +1,4 @@
+import type { VaultChange } from "@/features/notes/vault/vault-types";
 import type {
   AppRuntimeState,
   DesktopAiDockState,
@@ -806,10 +807,11 @@ export type DesktopBridge = {
     createDirectory?: (relativePath: string) => Promise<void>;
     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
     listFiles: () => Promise<DesktopVaultFileRecord[]>;
+    statFile?: (relativePath: string, expectedRoot: string) => Promise<DesktopVaultFileRecord | null>;
     // 已知（用户此前授权过）的 vault 根。Workspace Rail 的数据源。
     listRoots?: () => Promise<DesktopVaultRoot[]>;
     moveFile?: (fromPath: string, toPath: string) => Promise<void>;
-    onDidChange: (listener: () => void) => () => void;
+    onDidChange: (listener: (change?: VaultChange) => void) => () => void;
     // 仅可操作已授权的根；移除只取消 Auris 对该根的记忆，不删除磁盘内容。
     removeRoot?: (rootPath: string) => Promise<DesktopVaultRoot[]>;
     pickDirectory: () => Promise<DesktopVaultDirectoryInfo>;

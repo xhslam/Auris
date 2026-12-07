@@ -1,3 +1,4 @@
+import type { VaultChange } from "@/features/notes/vault/vault-types";
 import type {
   DesktopBridge,
   DesktopPluginRecord,
@@ -11,6 +12,7 @@ export type DesktopVaultService = {
   createDirectory: (relativePath: string) => Promise<void>;
   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
   listFiles: () => Promise<DesktopVaultFileRecord[]>;
+  statFile?: NonNullable<DesktopBridge["vault"]["statFile"]>;
   listMarkdownFiles: () => Promise<DesktopVaultFileRecord[]>;
   moveMarkdownFile: (fromPath: string, toPath: string) => Promise<void>;
   openPluginsDirectory: () => Promise<void>;
@@ -22,7 +24,7 @@ export type DesktopVaultService = {
   restoreLastDeletedEntry: () => Promise<string | null>;
   revealEntry: (relativePath: string) => Promise<void>;
   saveMarkdownFile: (relativePath: string, content: string) => Promise<void>;
-  subscribeToChanges: (listener: () => void) => () => void;
+  subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
 };
 
 function toNotesDirectoryInfo(directoryInfo: DesktopVaultDirectoryInfo): NotesDirectoryInfo {
@@ -87,6 +89,7 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
       return toNotesDirectoryInfo(await bridge.vault.getDirectoryInfo());
     },
     listFiles,
+    statFile: bridge.vault.statFile,
     async listMarkdownFiles() {
       const files = await listFiles();
       return sortFiles(files.filter(isMarkdownFile));
@@ -124,7 +127,7 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
     async saveMarkdownFile(relativePath: string, content: string) {
       await bridge.vault.saveFile(relativePath, content);
     },
-    subscribeToChanges(listener: () => void) {
+    subscribeToChanges(listener: (change?: VaultChange) => void) {
       return bridge.vault.onDidChange(listener);
     },
   };

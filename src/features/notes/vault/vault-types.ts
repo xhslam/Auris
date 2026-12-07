@@ -51,7 +51,10 @@ export type VaultListing = {
   generation: number;
 };
 
+export type VaultChange = { paths: readonly string[]; full: boolean };
+
 export type VaultClient = {
+  statEntry?: (path: string) => Promise<VaultEntry | null>;
   copyEntry?: (fromPath: string, toPath: string) => Promise<void>;
   createDirectory: (path: string) => Promise<void>;
   deleteEntry: (path: string) => Promise<void>;
@@ -62,6 +65,6 @@ export type VaultClient = {
   restoreLastDeletedEntry?: () => Promise<string | null>;
   revealEntry?: (path: string) => Promise<void>;
   rootPath: string | null;
-  subscribeToChanges: (listener: () => void) => () => void;
+  subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
   writeFile: (path: string, content: string) => Promise<void>;
 };

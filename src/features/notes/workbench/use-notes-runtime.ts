@@ -27,6 +27,8 @@ import { createDesktopVaultService } from "@/platform/desktop/vault-service";
 import { detectRuntime } from "@/platform/runtime";
 
 type RefreshSnapshotOptions = {
+  changedPaths?: readonly string[];
+  forceReload?: boolean;
   eagerPaths?: readonly string[];
   showLoading?: boolean;
 };
@@ -154,7 +156,9 @@ export function useNotesRuntime() {
 
       try {
         const nextSnapshot = await vaultStore.refresh({
+          changedPaths: options?.changedPaths,
           eagerPaths: options?.eagerPaths,
+          forceReload: options?.forceReload,
         });
 
         if (
@@ -327,19 +331,24 @@ export function useNotesRuntime() {
     void refreshSnapshot();
 
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const pendingPaths = new Set<string>();
+    let fullRefresh = false;
 
-    const unsubscribe = vaultStore.subscribeToExternalChanges(() => {
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
+    const unsubscribe = vaultStore.subscribeToExternalChanges((change) => {
+      if (!change || change.full) fullRefresh = true;
+      change?.paths.forEach((path) => pendingPaths.add(path));
+      if (debounceTimer) return;
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
+        const paths = [...pendingPaths];
+        const full = fullRefresh;
+        pendingPaths.clear();
+        fullRefresh = false;
         const result = await refreshSnapshot({
+          ...(full ? { eagerPaths: paths, forceReload: !!client.statEntry } : { changedPaths: paths }),
           showLoading: false,
         });
-        if (result) {
-          bumpNotesMediaReloadKey();
-        }
+        if (result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
       }, 75);
     });
 
@@ -349,7 +358,7 @@ export function useNotesRuntime() {
       }
       unsubscribe();
     };
-  }, [refreshSnapshot, vaultStore]);
+  }, [client.statEntry, refreshSnapshot, vaultStore]);
 
   useEffect(() => {
     const sentencebook = getBrowserSentencebookStorage();

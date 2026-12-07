@@ -80,6 +80,7 @@ type UseNotesDocumentsInput = {
   setErrorMessage: Dispatch<SetStateAction<string | null>>;
   setWorkspace: Dispatch<SetStateAction<NotesWorkspaceState>>;
   refreshSnapshot: (options?: {
+    changedPaths?: readonly string[];
     eagerPaths?: readonly string[];
     showLoading?: boolean;
   }) => Promise<VaultSnapshot | null>;
@@ -638,6 +639,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           if (result.status === "conflict") {
             if (saveType === "auto") {
               void refreshSnapshot({
+                ...(client.statEntry ? { changedPaths: [path] } : {}),
                 showLoading: false,
               });
               return {
@@ -720,6 +722,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           setDirtyPaths({ ...dirtyPathsRef.current });
 
           void refreshSnapshot({
+            ...(client.statEntry ? { changedPaths: [path] } : {}),
             showLoading: false,
           });
 
