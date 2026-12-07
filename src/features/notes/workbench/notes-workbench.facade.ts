@@ -314,19 +314,21 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   // Capture the source before the first local edit and the latest source in
   // that burst. Compare titles only after saving, not on every keystroke. An
   // imported file name is independent of its heading until the user edits it.
-  const localTitleEdits = useMemo(
-    () => new Map<string, { before: string; after: string }>(),
-    [client.rootPath],
-  );
+  const localTitleEditsRef = useRef(new Map<string, { before: string; after: string }>());
   useEffect(() => {
+    localTitleEditsRef.current = new Map();
+  }, [client.rootPath]);
+  useEffect(() => {
+    const localTitleEdits = localTitleEditsRef.current;
     for (const path of localTitleEdits.keys()) {
       if (!workspace.openTabs.includes(path)) localTitleEdits.delete(path);
     }
-  }, [localTitleEdits, workspace.openTabs]);
+  }, [workspace.openTabs]);
 
   const handleDocumentChangeWithEditTracking = useCallback(
     (path: string, rawSource: string) => {
       if (getFormatDescriptor(path).id === "markdown") {
+        const localTitleEdits = localTitleEditsRef.current;
         const before = localTitleEdits.get(path)?.before ?? (
           activeDocumentRef.current?.path === path
             ? activeDocumentRef.current
@@ -336,7 +338,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
       }
       handleDocumentChange(path, rawSource);
     },
-    [handleDocumentChange, localTitleEdits],
+    [handleDocumentChange],
   );
 
   const handlePendingMcpEdit = useCallback((edit: NotesMcpPendingEditInput) => {
@@ -392,12 +394,13 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   useEffect(() => {
     if (!activeDocument || dirtyPaths[activeDocument.path]) return;
     const { path, basename, rawSource } = activeDocument;
-    const edit = localTitleEdits.get(path);
+    const edit = localTitleEditsRef.current.get(path);
     if (!edit) return;
 
     const timer = window.setTimeout(() => {
       // An edit can arrive before React cleans up this timer. Consume only the
       // exact burst we observed, and never replay it on a later watcher update.
+      const localTitleEdits = localTitleEditsRef.current;
       if (localTitleEdits.get(path) !== edit) return;
       localTitleEdits.delete(path);
       const title = getEditedFilenameTitle(path, edit.before, edit.after, rawSource);
@@ -406,7 +409,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
       }
     }, TITLE_FILENAME_SYNC_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [activeDocument, dirtyPaths, handleRenameNoteToTitle, localTitleEdits]);
+  }, [activeDocument, dirtyPaths, handleRenameNoteToTitle]);
 
   const learningSnippets = useMemo(
     () =>

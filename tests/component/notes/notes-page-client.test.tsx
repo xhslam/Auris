@@ -283,9 +283,9 @@ describe("NotesPageClient", () => {
     fireEvent.click(screen.getByRole("button", { name: NOTES_UI_COPY.rightRail.graph.open }));
     expect(screen.getByText("这篇文章还没有 Mermaid 图。")).toBeInTheDocument();
     await act(async () => { await vi.runAllTimersAsync(); });
-    expect(readFile).toHaveBeenCalledWith("notes/rhythm-drill.md");
-    expect(readFile).not.toHaveBeenCalledWith("notes/z-target.md");
-    expect(readFile).not.toHaveBeenCalledWith("notes/zz-lonely.md");
+    expect(readFile).toHaveBeenCalledWith("notes/rhythm-drill.md", "C:/vault");
+    expect(readFile).not.toHaveBeenCalledWith("notes/z-target.md", "C:/vault");
+    expect(readFile).not.toHaveBeenCalledWith("notes/zz-lonely.md", "C:/vault");
     expect(screen.queryByText(/篇笔记/u)).not.toBeInTheDocument();
   });
 
@@ -379,6 +379,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("quick save"),
+      "C:/vault",
     );
   });
 
@@ -445,6 +446,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenLastCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("second draft"),
+      "C:/vault",
     );
   });
 
@@ -524,6 +526,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenLastCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("queued second"),
+      "C:/vault",
     );
   });
 
@@ -615,6 +618,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("abc"),
+      "C:/vault",
     );
   });
 
@@ -649,6 +653,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("instant save"),
+      "C:/vault",
     );
   });
 
@@ -713,9 +718,9 @@ describe("NotesPageClient", () => {
     });
     await runPendingTimers(6);
 
-    expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(path, expect.stringContaining("Original body. Edited."));
+    expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(path, expect.stringContaining("Original body. Edited."), "C:/vault");
     expect(desktopBridge.vault.renameFile).not.toHaveBeenCalled();
-    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalledWith("notes/related.md", expect.anything());
+    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalledWith("notes/related.md", expect.anything(), "C:/vault");
     expect(screen.getByText(path)).toBeInTheDocument();
   });
 
@@ -752,10 +757,12 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/rhythm-drill.md",
       expect.stringContaining("# Music Notes"),
+      "C:/vault",
     );
     expect(desktopBridge.vault.renameFile).toHaveBeenCalledWith(
       "notes/rhythm-drill.md",
       "notes/music-notes.md",
+      "C:/vault",
     );
     expect(screen.getByText("notes/music-notes.md")).toBeInTheDocument();
   });
@@ -805,6 +812,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/study-note-2.md",
       `${NEW_NOTE_BODY_PLACEHOLDER}\n`,
+      "C:/vault",
     );
 
     const host = screen.getByTestId("notes-prosemirror-host");
@@ -889,6 +897,7 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.renameFile).toHaveBeenCalledWith(
       expect.stringMatching(/^notes\/study-note-\d+\.md$/),
       "notes/reading-notes.md",
+      "C:/vault",
     );
     expect(screen.getByText("notes/reading-notes.md")).toBeInTheDocument();
   });
