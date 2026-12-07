@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import { useNotesDocuments } from "@/features/notes/workbench/use-notes-documents";
@@ -69,8 +70,10 @@ describe("useNotesDocuments save integrity", () => {
     resetNotesRecoveryMigrationForTests();
   });
 
-  it.each([null, "notes/explicit.md"])("preserves the last note through slow hydration (explicit resume: %s)", async (resumeNoteId) => {
-    const lastPath = "notes/last-opened.md";
+  async function verifySlowHydration(lastPath: string, resumeNoteId: string | null) {
+    window.localStorage.clear();
+    resetNotesRecoveryMigrationForTests();
+    const unmounts: (() => void)[] = [];
     let release!: () => void;
     const loadSpy = vi.spyOn(recoveryStore, "loadNotesHotExitWorkspace").mockImplementation(async () => {
       await new Promise<void>((resolve) => { release = resolve; });
@@ -91,6 +94,7 @@ describe("useNotesDocuments save integrity", () => {
         return { workspace, setWorkspace };
       };
       const { result, unmount } = renderHook(useWorkbench);
+      unmounts.push(unmount);
       await act(async () => { release(); });
       expect(result.current.workspace.activePath).toBe(resumeNoteId ?? lastPath);
       expect(loadWorkspaceState(window.localStorage).activePath).toBe(resumeNoteId ?? lastPath);
@@ -100,9 +104,126 @@ describe("useNotesDocuments save integrity", () => {
       // Remount without an explicit link must restore the latest user choice.
       loadSpy.mockRestore();
       const reopened = renderHook(() => useWorkspacePersistence("C:/vault"));
+      unmounts.push(reopened.unmount);
       await waitFor(() => expect(reopened.result.current[0].activePath).toBe("notes/new-choice.md"));
-      reopened.unmount();
-    } finally { loadSpy.mockRestore(); }
+    } finally {
+      for (const unmount of unmounts.reverse()) unmount();
+      loadSpy.mockRestore();
+    }
+  }
+
+  it("preserves the last note through slow hydration unless resume is explicit (eafef43)", async () => {
+    await verifySlowHydration("notes/last-opened.md", null);
+    await verifySlowHydration("notes/last-opened.md", "notes/explicit.md");
+    const stem = fc.array(fc.constantFrom("a", "b", "2", "笔", "-"), { minLength: 1, maxLength: 8 })
+      .map(chars => chars.join(""));
+    await fc.assert(fc.asyncProperty(stem, fc.option(stem), async (last, explicit) => {
+      await verifySlowHydration(`notes/last-${last}.md`, explicit === null ? null : `notes/explicit-${explicit}.md`);
+    }), { seed: 140, numRuns: 20 });
+  });
+
+  it("lets a clean saved editor adopt an external same-fingerprint snapshot and saves against it", async () => {
+    const saved = "# Daily\n\nSaved A";
+    const remote = "# Daily\n\nSaved B";
+    const next = "# Daily\n\nNext";
+    let disk = ORIGINAL_SOURCE;
+    const client = createClient({
+      readFile: vi.fn(async () => disk),
+      writeFile: vi.fn(async (_path, source) => { disk = source; }),
+    });
+    const workspace = createWorkspace();
+    const refreshSnapshot = vi.fn(async () => null);
+    const { result, rerender } = renderHook(({ snapshot }) => useNotesDocuments({
+      client, snapshot, workspace, refreshSnapshot, searchQuery: "", setErrorMessage: vi.fn(), setWorkspace: vi.fn(),
+    }), { initialProps: { snapshot: createSnapshot() } });
+
+    act(() => result.current.handleDocumentChange(NOTE_PATH, saved));
+    await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(disk).toBe(saved);
+    // The save acknowledgement alone must not flash the preceding disk text.
+    expect(result.current.activeDocument?.rawSource).toBe(saved);
+    rerender({ snapshot: createSnapshot(saved) });
+    disk = remote;
+    rerender({ snapshot: createSnapshot(remote) });
+    await waitFor(() => expect(result.current.activeDocument?.rawSource).toBe(remote));
+    act(() => result.current.handleDocumentChange(NOTE_PATH, next));
+    await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(disk).toBe(next);
+    expect(result.current.writeConflict).toBeNull();
+  });
+
+  it.each([false, true])("never puts a previous Vault draft in a new same-path Vault (pending save: %s)", async (pendingSave) => {
+    const rootA = "C:/vault";
+    const rootB = "C:/other";
+    const base = "# Daily\n\nidentical template";
+    const draft = "# Daily\n\nprivate draft from Vault A";
+    const files = new Map([[rootA, base], [rootB, base]]);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    let hold = pendingSave;
+    const read = vi.fn(async (_path: string, root?: string) => {
+      if (hold) { hold = false; entered(); await gate; }
+      return files.get(root ?? client.rootPath!) ?? null;
+    });
+    const write = vi.fn(async (_path: string, raw: string, root?: string) => {
+      files.set(root ?? client.rootPath!, raw);
+    });
+    const client = createClient({ readFile: read, writeFile: write });
+    const forRoot = (rootPath: string) => ({ ...createSnapshot(base), rootPath });
+    const workspace = createWorkspace();
+    const setWorkspace = vi.fn();
+    const setErrorMessage = vi.fn();
+    const refreshSnapshot = vi.fn(async () => null);
+    const { result, rerender } = renderHook(({ snapshot }) => useNotesDocuments({
+      client, snapshot, workspace, refreshSnapshot, searchQuery: "", setErrorMessage, setWorkspace,
+    }), { initialProps: { snapshot: forRoot(rootA) } });
+    act(() => result.current.handleDocumentChange(NOTE_PATH, draft));
+    let saving: Promise<unknown> | undefined;
+    if (pendingSave) await act(async () => { saving = result.current.handleSaveDocument(NOTE_PATH); await began; });
+    client.rootPath = rootB;
+    rerender({ snapshot: forRoot(rootB) });
+    expect(result.current.activeDocument?.rawSource).toBe(base);
+    expect(result.current.dirtyPaths[NOTE_PATH]).toBeUndefined();
+    await act(async () => { release(); await saving; await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(files.get(rootA)).toBe(base);
+    expect(files.get(rootB)).toBe(base);
+    expect(write).not.toHaveBeenCalled();
+    await waitFor(async () => {
+      expect(await recoveryStore.listNotesRecoveryDrafts(rootA)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ rawSource: draft, path: NOTE_PATH })]),
+      );
+    });
+    expect(await recoveryStore.listNotesRecoveryDrafts(rootB)).toEqual([]);
+  });
+
+  it("does not treat externally restored historical bytes as permission to overwrite", async () => {
+    const savedOnce = "# Daily\n\nOld written body";
+    const savedTwice = "# Daily\n\nNew written body";
+    const draft = "# Daily\n\nCurrent draft";
+    let disk = ORIGINAL_SOURCE;
+    const client = createClient({
+      readFile: vi.fn(async () => disk),
+      writeFile: vi.fn(async (_path, content) => { disk = content; }),
+    });
+    const workspace = createWorkspace();
+    const refreshSnapshot = vi.fn(async () => null);
+    const { result, rerender } = renderHook(({ snapshot }) => useNotesDocuments({
+      client, workspace, snapshot, refreshSnapshot, searchQuery: "", setErrorMessage: vi.fn(), setWorkspace: vi.fn(),
+    }), { initialProps: { snapshot: createSnapshot() } });
+    for (const saved of [savedOnce, savedTwice]) {
+      act(() => result.current.handleDocumentChange(NOTE_PATH, saved));
+      await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+      expect(disk).toBe(saved);
+      rerender({ snapshot: createSnapshot(saved) });
+    }
+    act(() => result.current.handleDocumentChange(NOTE_PATH, draft));
+    disk = savedOnce;
+    await act(async () => { await result.current.handleSaveDocument(NOTE_PATH); });
+    expect(disk).toBe(savedOnce);
+    expect(result.current.activeDocument?.rawSource).toBe(draft);
+    expect(result.current.writeConflict?.remoteRawSource).toBe(savedOnce);
   });
 
   it("keeps edits arriving while saved-draft cleanup is awaiting IO", async () => {

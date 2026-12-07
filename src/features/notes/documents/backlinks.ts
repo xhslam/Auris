@@ -181,6 +181,7 @@ export function hasSameBacklinkInputs(previous: NoteDocument, next: NoteDocument
 export function buildBacklinksIndex(documents: NoteDocument[]) {
   const lookup = buildTargetLookup(documents);
   const backlinks = Object.fromEntries(documents.map((document) => [document.path, [] as string[]]));
+  const sourcesByTarget = new Map<string, Set<string>>();
 
   documents.forEach((document) => {
     document.parsed.links.forEach((link) => {
@@ -194,10 +195,14 @@ export function buildBacklinksIndex(documents: NoteDocument[]) {
         return;
       }
 
-      const current = backlinks[targetPath] ?? [];
-
-      if (!current.includes(document.path)) {
-        backlinks[targetPath] = [...current, document.path];
+      let sources = sourcesByTarget.get(targetPath);
+      if (!sources) {
+        sources = new Set();
+        sourcesByTarget.set(targetPath, sources);
+      }
+      if (!sources.has(document.path)) {
+        sources.add(document.path);
+        backlinks[targetPath].push(document.path);
       }
     });
   });
@@ -235,8 +240,13 @@ export function buildWikiLinkTargetIndex(
   const lookup = buildTargetLookup(documents);
   const version = computeTargetLookupFingerprint(lookup);
 
-  if (previousIndex && previousIndex.version === version) {
-    return previousIndex;
+  // A fingerprint match is not proof that two distinct target maps are equal.
+  if (previousIndex?.version === version) {
+    const previousLookup = previousIndex.lookup;
+    if (previousLookup.size === lookup.size &&
+        [...lookup].every(([key, path]) => previousLookup.get(key) === path)) {
+      return previousIndex;
+    }
   }
 
   const resolver = (rawTarget: string, sourcePath = ""): string | null => {
@@ -280,11 +290,15 @@ export function updateBacklinksIndex(
     return buildBacklinksIndex(allDocuments ?? changedDocuments);
   }
 
-  const nextIndex = { ...previousIndex };
-  let anyChanged = false;
+  // Body edits are much more common than edge edits. Copy only on a write.
+  let nextIndex = previousIndex;
 
   for (const newDoc of changedDocuments) {
     const oldDoc = previousDocumentsByPath.get(newDoc.path);
+    if (oldDoc?.parsed.links.length === newDoc.parsed.links.length &&
+        oldDoc.parsed.links.every((link, i) => link.target === newDoc.parsed.links[i].target)) {
+      continue;
+    }
     const oldTargets = new Set<string>();
 
     if (oldDoc) {
@@ -334,8 +348,8 @@ export function updateBacklinksIndex(
         const currentList = nextIndex[oldTarget] ?? [];
         const filtered = currentList.filter((p) => p !== newDoc.path);
         if (filtered.length !== currentList.length) {
+          if (nextIndex === previousIndex) nextIndex = { ...previousIndex };
           nextIndex[oldTarget] = filtered;
-          anyChanged = true;
         }
       }
     }
@@ -345,12 +359,12 @@ export function updateBacklinksIndex(
       if (!oldTargets.has(newTarget)) {
         const currentList = nextIndex[newTarget] ?? [];
         if (!currentList.includes(newDoc.path)) {
+          if (nextIndex === previousIndex) nextIndex = { ...previousIndex };
           nextIndex[newTarget] = [...currentList, newDoc.path];
-          anyChanged = true;
         }
       }
     }
   }
 
-  return anyChanged ? nextIndex : previousIndex;
+  return nextIndex;
 }

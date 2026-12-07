@@ -5,7 +5,7 @@ import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
 import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
 import { buildMoveEntryPlan } from "@/features/notes/documents/move-entry-plan";
-import { buildRenameNotePlan } from "@/features/notes/documents/rename-note-plan";
+import { buildRenameNotePlan, slugifyNoteFileName } from "@/features/notes/documents/rename-note-plan";
 import { safeWriteVaultFile } from "@/features/notes/vault/vault-safe-write";
 import { recordNotesHistoryVersion } from "@/features/notes/persistence/notes-recovery-store";
 import {
@@ -77,18 +77,6 @@ type UseNotesActionsInput = {
   vaultStore: VaultStoreLike;
 };
 
-function slugifyFileName(value: string) {
-  return (
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{Letter}\p{Number}\s-]/gu, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "") || "untitled-note"
-  );
-}
-
 function buildNewNoteSource() {
   return `${NEW_NOTE_BODY_PLACEHOLDER}\n`;
 }
@@ -130,6 +118,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
     setWorkspace,
     vaultStore,
   } = input;
+  const renderedRoot = client.rootPath;
   const [lastRunCommandTitle, setLastRunCommandTitle] = useState<string | null>(null);
 
   // ── Create note in a specific folder ──────────────────────────────────────
@@ -147,12 +136,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
 
     let counter = existingPaths.size + 1;
     let baseTitle = `Study Note ${counter}`;
-    let nextPath = buildPath(slugifyFileName(baseTitle));
+    let nextPath = buildPath(slugifyNoteFileName(baseTitle));
 
     while (existingPaths.has(nextPath.toLowerCase())) {
       counter += 1;
       baseTitle = `Study Note ${counter}`;
-      nextPath = buildPath(slugifyFileName(baseTitle));
+      nextPath = buildPath(slugifyNoteFileName(baseTitle));
     }
 
     try {
@@ -326,7 +315,23 @@ export function useNotesActions(input: UseNotesActionsInput) {
   // different existing note, and rewrites every wiki link that pointed at it.
   const handleRenameNoteToTitle = useCallback(
     async (path: string, nextTitle: string): Promise<boolean> => {
+      const root = renderedRoot;
+      const expectedRoot = client.rootScopedIo ? root ?? undefined : undefined;
+      const requireRoot = () => {
+        if (client.rootPath !== root) throw new Error("VAULT_ROOT_CHANGED");
+      };
+      const disk = {
+        readFile: (target: string) => {
+          requireRoot();
+          return expectedRoot === undefined ? client.readFile(target) : client.readFile(target, expectedRoot);
+        },
+        writeFile: (target: string, source: string) => {
+          requireRoot();
+          return expectedRoot === undefined ? client.writeFile(target, source) : client.writeFile(target, source, expectedRoot);
+        },
+      };
       try {
+        requireRoot();
         if (
           typeof vaultStore.isFullyIndexed === "function" &&
           !vaultStore.isFullyIndexed() &&
@@ -334,6 +339,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
         ) {
           await vaultStore.refresh({ loadAll: true });
         }
+        requireRoot();
         const previewDocuments = vaultStore.getSnapshot().documents.length > 0
           ? vaultStore.getSnapshot().documents
           : documents;
@@ -362,6 +368,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
         return await runDocumentMutation(affectedPaths, async () => {
           // Re-sync only affected paths after draining saves
           const syncedSnapshot = await syncVault({ eagerPaths: affectedPaths });
+          requireRoot();
           const allDocuments = syncedSnapshot.documents;
           const original = allDocuments.find((doc) => doc.path === path);
           if (!original) throw new Error("原文件已不存在，已保留草稿，请先保存或恢复笔记。");
@@ -383,7 +390,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
           for (const write of plan.writes) {
             const sourcePath = write.path === plan.nextPath ? path : write.path;
             const expected = allDocuments.find((doc) => doc.path === sourcePath)?.rawSource;
-            if ((await client.readFile(sourcePath)) !== expected) {
+            if ((await disk.readFile(sourcePath)) !== expected) {
               throw new Error("文件内容已变化，已停止重命名并保留草稿，请刷新后重试。");
             }
           }
@@ -400,7 +407,9 @@ export function useNotesActions(input: UseNotesActionsInput) {
           try {
             if (plan.nextPath !== path) {
               invalidateSaveTarget(path);
-              await client.renameEntry(path, plan.nextPath);
+              requireRoot();
+              if (expectedRoot === undefined) await client.renameEntry(path, plan.nextPath);
+              else await client.renameEntry(path, plan.nextPath, expectedRoot);
               moved = true;
             }
             for (const write of plan.writes) {
@@ -408,9 +417,9 @@ export function useNotesActions(input: UseNotesActionsInput) {
               await recordNotesHistoryVersion({
                 path: write.path,
                 rawSource: expectedRawSource,
-                vaultRoot: client.rootPath,
+                vaultRoot: root,
               });
-              const saved = await safeWriteVaultFile(client, {
+              const saved = await safeWriteVaultFile(disk, {
                 expectedRawSource,
                 nextRawSource: write.rawSource,
                 path: write.path,
@@ -422,12 +431,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
               await recordNotesHistoryVersion({
                 path: write.path,
                 rawSource: write.rawSource,
-                vaultRoot: client.rootPath,
+                vaultRoot: root,
               });
             }
             return moved;
           } finally {
-            if (moved || wrote) {
+            if (client.rootPath === root && (moved || wrote)) {
               const reconciliation = reconcileDocumentRename({
                 documents: allDocuments,
                 nextPath: plan.nextPath,
@@ -459,6 +468,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
       runDocumentMutation,
       reconcileDocumentRename,
       refreshSnapshot,
+      renderedRoot,
       setErrorMessage,
       setWorkspace,
       syncVault,
@@ -468,6 +478,8 @@ export function useNotesActions(input: UseNotesActionsInput) {
 
   const relocateEntry = useCallback(
     async (path: string, nextPath: string, move: boolean) => {
+      const root = renderedRoot;
+      if (client.rootPath !== root) return false;
       if (
         typeof vaultStore.isFullyIndexed === "function" &&
         !vaultStore.isFullyIndexed() &&
@@ -475,6 +487,11 @@ export function useNotesActions(input: UseNotesActionsInput) {
       ) {
         await vaultStore.refresh({ loadAll: true });
       }
+      const expectedRoot = client.rootScopedIo ? root ?? undefined : undefined;
+      const requireRoot = () => {
+        if (client.rootPath !== root) throw new Error("VAULT_ROOT_CHANGED");
+      };
+      requireRoot();
       const snapshot = vaultStore.getSnapshot();
       const affectedPaths = [
         ...new Set(
@@ -490,6 +507,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
         ],
         async () => {
           const latest = await syncVault({ eagerPaths: affectedPaths });
+          requireRoot();
           if (
             latest.entries.some(
               (entry) => entry.path.toLowerCase() === nextPath.toLowerCase(),
@@ -502,7 +520,9 @@ export function useNotesActions(input: UseNotesActionsInput) {
           );
           const persistedSources = new Map<string, string>();
           for (const doc of affected) {
-            if ((await client.readFile(doc.path)) !== doc.rawSource) {
+            requireRoot();
+            const source = await (expectedRoot === undefined ? client.readFile(doc.path) : client.readFile(doc.path, expectedRoot));
+            if (source !== doc.rawSource) {
               throw new Error("文件内容已变化，已停止移动并保留草稿。");
             }
             persistedSources.set(
@@ -511,8 +531,11 @@ export function useNotesActions(input: UseNotesActionsInput) {
             );
           }
           affected.forEach((doc) => invalidateSaveTarget(doc.path));
-          if (move) await client.moveEntry(path, nextPath);
-          else await client.renameEntry(path, nextPath);
+          requireRoot();
+          const args = expectedRoot === undefined ? [] : [expectedRoot] as const;
+          if (move) await client.moveEntry(path, nextPath, ...args);
+          else await client.renameEntry(path, nextPath, ...args);
+          requireRoot();
           const reconciliation = reconcileDocumentRename({
             documents: latest.documents,
             nextPath,
@@ -534,6 +557,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
       documents,
       reconcileDocumentRename,
       refreshSnapshot,
+      renderedRoot,
       runDocumentMutation,
       setWorkspace,
       syncVault,

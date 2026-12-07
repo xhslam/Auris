@@ -27,6 +27,8 @@ import { createDesktopVaultService } from "@/platform/desktop/vault-service";
 import { detectRuntime } from "@/platform/runtime";
 
 type RefreshSnapshotOptions = {
+  changedPaths?: readonly string[];
+  forceReload?: boolean;
   eagerPaths?: readonly string[];
   showLoading?: boolean;
 };
@@ -127,44 +129,49 @@ export function useNotesRuntime() {
     async (options?: RefreshSnapshotOptions) => {
       const showLoading = options?.showLoading ?? true;
       const reqId = ++activeRequestIdRef.current;
-      const targetGeneration = currentGenerationRef.current;
-      const targetRootId = currentRootIdRef.current;
-
-      if (showLoading) {
-        setIsLoading(true);
-      }
-
-      // Launch directory info query concurrently without blocking listing
-      const directoryInfoPromise = client.getDirectoryInfo
-        ? client.getDirectoryInfo().catch(() => null)
-        : Promise.resolve(createDirectoryInfo(runtime.platform, client.rootPath));
-
-      void directoryInfoPromise.then((info) => {
-        if (!info || !isMountedRef.current) return;
-        if (
-          currentGenerationRef.current !== targetGeneration ||
-          currentRootIdRef.current !== targetRootId
-        ) {
-          return;
-        }
-        startTransition(() => {
-          setDirectoryInfo(info);
-        });
-      });
+      if (showLoading) setIsLoading(true);
 
       try {
+        const beforeRoot = client.rootPath;
+        // A full request also reconciles a possible root switch. Read directory
+        // identity before listing: racing those IPCs can publish a B label with
+        // an A snapshot, or drop the only B refresh.
+        const info = client.getDirectoryInfo && (!options?.changedPaths || beforeRoot === null)
+          ? await client.getDirectoryInfo()
+          : null;
+        if (!isMountedRef.current) return null;
+        if (info && info.vaultPath !== client.rootPath) return null;
+        const targetRoot = client.rootPath;
+        const rootId = targetRoot ?? "vault";
+        if (currentRootIdRef.current !== rootId) {
+          currentRootIdRef.current = rootId;
+          currentGenerationRef.current += 1;
+          committedRevisionRef.current = 0;
+        }
+        const targetGeneration = currentGenerationRef.current;
         const nextSnapshot = await vaultStore.refresh({
-          eagerPaths: options?.eagerPaths,
+          changedPaths: beforeRoot === targetRoot ? options?.changedPaths : undefined,
+          eagerPaths: beforeRoot === targetRoot ? options?.eagerPaths : undefined,
+          forceReload: options?.forceReload,
         });
 
         if (
           !isMountedRef.current ||
           currentGenerationRef.current !== targetGeneration ||
-          currentRootIdRef.current !== targetRootId ||
+          client.rootPath !== targetRoot ||
+          currentRootIdRef.current !== rootId ||
+          nextSnapshot.rootPath !== targetRoot ||
           (nextSnapshot.revision != null &&
-            nextSnapshot.revision <= committedRevisionRef.current)
+            nextSnapshot.revision < committedRevisionRef.current)
         ) {
           return null;
+        }
+
+        if (nextSnapshot.revision === committedRevisionRef.current) {
+          // A path reread can confirm the existing disk snapshot without
+          // publishing a second revision. The save caller can still retire
+          // its overlay using that observation.
+          return options?.changedPaths ? nextSnapshot : null;
         }
 
         if (nextSnapshot.revision != null) {
@@ -172,6 +179,7 @@ export function useNotesRuntime() {
         }
 
         startTransition(() => {
+          if (info) setDirectoryInfo(info);
           setSnapshot(nextSnapshot);
           setErrorMessage(null);
         });
@@ -192,7 +200,7 @@ export function useNotesRuntime() {
         }
       }
     },
-    [client, runtime.platform, vaultStore],
+    [client, vaultStore],
   );
 
   const ensureDocuments = useCallback(
@@ -327,19 +335,24 @@ export function useNotesRuntime() {
     void refreshSnapshot();
 
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const pendingPaths = new Set<string>();
+    let fullRefresh = false;
 
-    const unsubscribe = vaultStore.subscribeToExternalChanges(() => {
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
+    const unsubscribe = vaultStore.subscribeToExternalChanges((change) => {
+      if (!change || change.full) fullRefresh = true;
+      change?.paths.forEach((path) => pendingPaths.add(path));
+      if (debounceTimer) return;
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
+        const paths = [...pendingPaths];
+        const full = fullRefresh;
+        pendingPaths.clear();
+        fullRefresh = false;
         const result = await refreshSnapshot({
+          ...(full ? { eagerPaths: paths, forceReload: !!client.statEntry } : { changedPaths: paths }),
           showLoading: false,
         });
-        if (result) {
-          bumpNotesMediaReloadKey();
-        }
+        if (result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
       }, 75);
     });
 
@@ -349,7 +362,7 @@ export function useNotesRuntime() {
       }
       unsubscribe();
     };
-  }, [refreshSnapshot, vaultStore]);
+  }, [client.statEntry, refreshSnapshot, vaultStore]);
 
   useEffect(() => {
     const sentencebook = getBrowserSentencebookStorage();

@@ -30,6 +30,7 @@ export type VaultStoreOptions = {
 
 export type VaultRefreshOptions = {
   eagerPaths?: readonly string[];
+  changedPaths?: readonly string[];
   loadAll?: boolean;
   forceReload?: boolean;
 };
@@ -57,6 +58,7 @@ type Deferred<T> = {
 
 type PendingRefreshRequest = {
   eagerPaths: Set<string>;
+  changedPaths: Set<string> | null;
   loadAll: boolean;
   forceReload: boolean;
   deferreds: Deferred<VaultSnapshot>[];
@@ -99,8 +101,8 @@ export function createVaultStore(
   client: VaultClient,
   storeOptions?: VaultStoreOptions,
 ) {
-  const rootId = storeOptions?.rootId ?? client.rootPath ?? "vault";
-  const generation = storeOptions?.generation ?? 1;
+  let rootId = storeOptions?.rootId ?? client.rootPath ?? "vault";
+  let generation = storeOptions?.generation ?? 1;
   let revision = 0;
 
   let snapshot: VaultSnapshot = {
@@ -115,6 +117,8 @@ export function createVaultStore(
   };
 
   const documentCache = new Map<string, CachedVaultDocument>();
+  const entryPositions = new Map<string, number>();
+  const documentPositions = new Map<string, number>();
   let fullyIndexed = false;
 
   let isExecuting = false;
@@ -151,11 +155,33 @@ export function createVaultStore(
     resetParsedDocumentCount();
   }
 
+  function syncRoot() {
+    if (snapshot.rootPath === client.rootPath) return;
+    documentCache.clear();
+    entryPositions.clear();
+    documentPositions.clear();
+    fullyIndexed = false;
+    generation += 1;
+    rootId = client.rootPath ?? "vault";
+    snapshot = {
+      backlinks: {}, documents: [], entries: [],
+      generatedAt: new Date(0).toISOString(),
+      generation, revision, rootId, rootPath: client.rootPath,
+    };
+  }
+
+  function requireSameRoot(expectedRoot: string | null) {
+    if (expectedRoot !== client.rootPath) throw new Error("Vault root changed during refresh.");
+  }
+
   function publish(entries: VaultEntry[]) {
     revision += 1;
     const documents: NoteDocument[] = [];
     let backlinksNeedRebuild = false;
-    for (const entry of entries) {
+    entryPositions.clear();
+    documentPositions.clear();
+    for (const [index, entry] of entries.entries()) {
+      entryPositions.set(entry.path, index);
       const document = documentCache.get(entry.path)?.document;
       if (!document) continue;
 
@@ -171,6 +197,7 @@ export function createVaultStore(
           backlinksNeedRebuild = true;
         }
       }
+      documentPositions.set(entry.path, documents.length);
       documents.push(document);
     }
 
@@ -229,7 +256,13 @@ export function createVaultStore(
   async function readEntries(
     entries: VaultEntry[],
     pathsToRead: Set<string>,
+    reuseParsed = false,
   ) {
+    const expectedRoot = client.rootPath;
+    const readClient = client.rootScopedIo && expectedRoot !== null ? {
+      ...client,
+      readFile: (path: string) => client.readFile(path, expectedRoot),
+    } : client;
     const entriesToRead = entries.filter(
       (entry) => isEditableFile(entry) && pathsToRead.has(entry.path),
     );
@@ -239,7 +272,7 @@ export function createVaultStore(
       VAULT_READ_CONCURRENCY,
       async (entry) => {
         stats.readFileCalls += 1;
-        const document = await loadNoteDocument(client, entry);
+        const document = await loadNoteDocument(readClient, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
         return {
           document,
           entry,
@@ -248,6 +281,7 @@ export function createVaultStore(
       },
     );
 
+    requireSameRoot(expectedRoot);
     loaded.forEach(({ document, entry, path }) => {
       if (document) {
         documentCache.set(path, {
@@ -261,11 +295,90 @@ export function createVaultStore(
     });
   }
 
+  // File-only fast path: a create, delete, directory mutation, unknown
+  // notification, or stale root cannot be described by replacing these rows.
+  async function refreshChangedEntries(paths: readonly string[]): Promise<VaultSnapshot | null> {
+    const statEntry = client.statEntry;
+    if (!statEntry || snapshot.generatedAt === new Date(0).toISOString()) return null;
+    const expectedRoot = snapshot.rootPath;
+    const changed = new Set(paths.map(normalizeVaultPath).filter((path) => !isHiddenVaultPath(path)));
+    if (!changed.size) return snapshot;
+
+    const requests: VaultEntry[] = [];
+    for (const path of changed) {
+      const index = entryPositions.get(path);
+      const entry = index === undefined ? undefined : snapshot.entries[index];
+      if (entry?.kind !== "file") return null;
+      requests.push(entry);
+    }
+
+    const latest = await mapWithConcurrency(requests, VAULT_READ_CONCURRENCY, async (entry) => {
+      try {
+        return await statEntry(entry.path);
+      } catch {
+        return null;
+      }
+    });
+    requireSameRoot(expectedRoot);
+    const updates = new Map<string, VaultEntry>();
+    for (let i = 0; i < latest.length; i++) {
+      const entry = latest[i];
+      if (!entry || entry.kind !== "file" || entry.path !== requests[i].path) return null;
+      updates.set(entry.path, entry);
+    }
+
+    // Always reread a signaled, cached path, even if its mtime/size did not change.
+    // Preserve the lazy loading of unvisited notes.
+    const loaded = new Set([...updates.keys()].filter((path) => documentCache.has(path)));
+    await readEntries([...updates.values()], loaded, true);
+    if ([...loaded].some((path) => !documentCache.has(path))) return null;
+
+    let entries = snapshot.entries;
+    for (const old of requests) {
+      const next = updates.get(old.path)!;
+      if (old.mtime === next.mtime && old.size === next.size && old.name === next.name) continue;
+      if (entries === snapshot.entries) entries = entries.slice();
+      entries[entryPositions.get(old.path)!] = next;
+    }
+
+    let documents = snapshot.documents;
+    for (const path of loaded) {
+      const index = documentPositions.get(path);
+      const cached = documentCache.get(path)!;
+      if (index === undefined) return publish(entries);
+      const before = snapshot.documents[index];
+      const next = cached.document;
+      if (before === next) continue;
+      // Alias, title or link changes can affect other notes. Keep the ordered
+      // whole-graph rebuild in memory, without walking disk.
+      if (next.formatId === "markdown" && !hasSameBacklinkInputs(before, next)) return publish(entries);
+      const backlinks = snapshot.backlinks[path] ?? [];
+      if (!areBacklinksEqual(next.parsed.backlinks ?? [], backlinks)) {
+        cached.document = { ...next, parsed: { ...next.parsed, backlinks } };
+      }
+      if (documents === snapshot.documents) documents = documents.slice();
+      documents[index] = cached.document;
+    }
+
+    if (entries === snapshot.entries && documents === snapshot.documents) return snapshot;
+    snapshot = { ...snapshot, entries, documents, generatedAt: new Date().toISOString(), revision: ++revision };
+    return snapshot;
+  }
+
   async function performRefresh(options: VaultRefreshOptions = {}): Promise<VaultSnapshot> {
+    syncRoot();
+    if (options.changedPaths && !options.loadAll && !options.forceReload && !options.eagerPaths?.length) {
+      const incremental = await refreshChangedEntries(options.changedPaths);
+      if (incremental) return incremental;
+    }
     stats.listEntriesCalls += 1;
     stats.executedRefreshCount += 1;
 
-    const rawEntries = await client.listEntries();
+    const expectedRoot = client.rootPath;
+    const rawEntries = await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
+    // During initial startup the directory-info request may resolve in parallel.
+    if (expectedRoot !== null) requireSameRoot(expectedRoot);
+    syncRoot();
     const entries = sortVaultEntries(
       rawEntries.filter((entry) => !isHiddenVaultPath(entry.path)),
     );
@@ -279,7 +392,7 @@ export function createVaultStore(
       }
     });
 
-    const eagerSet = new Set((options.eagerPaths ?? []).map(normalizeVaultPath));
+    const eagerSet = new Set([...(options.eagerPaths ?? []), ...(options.changedPaths ?? [])].map(normalizeVaultPath));
 
     const targetPaths = options.loadAll
       ? editablePaths
@@ -335,6 +448,12 @@ export function createVaultStore(
     return publish(entries);
   }
 
+  function updateWarmCoverage() {
+    if (!fullyIndexed) fullyIndexed = snapshot.entries.every((entry) =>
+      !isEditableFile(entry) || documentCache.has(entry.path),
+    );
+  }
+
   async function triggerDrain(): Promise<void> {
     if (isExecuting) return;
     if (pendingRefresh === null && pendingLoad === null) return;
@@ -348,7 +467,10 @@ export function createVaultStore(
 
           // If there were pending loads, merge their paths into eagerPaths
           if (pendingLoad !== null) {
-            pendingLoad.paths.forEach((p) => req.eagerPaths.add(p));
+            const cachedRootMatches = snapshot.rootPath === client.rootPath;
+            pendingLoad.paths.forEach((p) => {
+              if (!cachedRootMatches || !documentCache.has(p)) req.eagerPaths.add(p);
+            });
             const loadDeferreds = pendingLoad.deferreds;
             pendingLoad = null;
             req.deferreds.push(...loadDeferreds);
@@ -356,6 +478,7 @@ export function createVaultStore(
 
           try {
             const result = await performRefresh({
+              changedPaths: req.changedPaths === null ? undefined : [...req.changedPaths],
               eagerPaths: Array.from(req.eagerPaths),
               forceReload: req.forceReload,
               loadAll: req.loadAll,
@@ -369,13 +492,20 @@ export function createVaultStore(
           pendingLoad = null;
 
           try {
+            syncRoot();
+            if (snapshot.generatedAt === new Date(0).toISOString()) {
+              const result = await performRefresh({ eagerPaths: [...req.paths] });
+              req.deferreds.forEach((d) => d.resolve(result));
+              continue;
+            }
             const missingPaths = Array.from(req.paths).filter(
               (path) => !documentCache.has(path),
             );
             if (missingPaths.length > 0) {
               await readEntries(snapshot.entries, new Set(missingPaths));
+              updateWarmCoverage();
             }
-            const result = publish(snapshot.entries);
+            const result = missingPaths.length > 0 ? publish(snapshot.entries) : snapshot;
             req.deferreds.forEach((d) => d.resolve(result));
           } catch (error) {
             req.deferreds.forEach((d) => d.reject(error));
@@ -397,6 +527,7 @@ export function createVaultStore(
       if (pendingRefresh === null) {
         pendingRefresh = {
           deferreds: [],
+          changedPaths: options.changedPaths === undefined ? null : new Set(options.changedPaths),
           eagerPaths: new Set((options.eagerPaths ?? []).map(normalizeVaultPath)),
           forceReload: !!options.forceReload,
           loadAll: !!options.loadAll,
@@ -405,6 +536,13 @@ export function createVaultStore(
         (options.eagerPaths ?? []).forEach((path) =>
           pendingRefresh!.eagerPaths.add(normalizeVaultPath(path)),
         );
+        if (pendingRefresh.changedPaths === null || options.changedPaths === undefined) {
+          pendingRefresh.changedPaths?.forEach((path) => pendingRefresh!.eagerPaths.add(path));
+          options.changedPaths?.forEach((path) => pendingRefresh!.eagerPaths.add(path));
+          pendingRefresh.changedPaths = null;
+        } else {
+          options.changedPaths.forEach((path) => pendingRefresh!.changedPaths!.add(path));
+        }
         pendingRefresh.loadAll = pendingRefresh.loadAll || !!options.loadAll;
         pendingRefresh.forceReload = pendingRefresh.forceReload || !!options.forceReload;
       }
@@ -452,6 +590,7 @@ export function createVaultStore(
       });
     }
 
+    syncRoot();
     if (snapshot.generatedAt === new Date(0).toISOString()) {
       return scheduleRefresh({ eagerPaths: paths });
     }
@@ -466,6 +605,7 @@ export function createVaultStore(
       isExecuting = true;
       try {
         await readEntries(snapshot.entries, new Set(missingPaths));
+        updateWarmCoverage();
         return publish(snapshot.entries);
       } finally {
         isExecuting = false;

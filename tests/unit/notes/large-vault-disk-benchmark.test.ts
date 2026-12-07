@@ -23,6 +23,12 @@ it.skipIf(process.env.AURIS_VAULT_DISK_BENCHMARK !== "1")("measures a 10k-note V
       kind: entry.isDirectory ? "directory" : "file", path: entry.relativePath,
       mtime: entry.mtime ?? null, size: entry.size ?? null, name: entry.fileName,
     })),
+    statEntry: async (file) => {
+      statCalls++;
+      const metadata = await stat(join(root, file));
+      return { kind: "file", path: file, name: file.split("/").at(-1)!,
+        mtime: metadata.mtime.toISOString(), size: metadata.size };
+    },
     readFile: (file) => { reads++; return readFile(join(root, file), "utf8"); },
     writeFile: (file, content) => writeFile(join(root, file), content),
     renameEntry: (from, to) => rename(join(root, from), join(root, to)),
@@ -60,11 +66,18 @@ it.skipIf(process.env.AURIS_VAULT_DISK_BENCHMARK !== "1")("measures a 10k-note V
       expect(store.search("for Notes performance")).toHaveLength(10_000);
     });
     for (let i = 0; i < 6; i++) {
-      const original = store.getSnapshot().documents.find((doc) => doc.path === subject)!.rawSource;
-      await measure("save + refresh", async () => {
-        expect((await safeWriteVaultFile(client, { path: subject, expectedRawSource: original, nextRawSource: `${original}\nEdit ${i}\n` })).status).toBe("saved");
-        await store.refresh({ eagerPaths: [subject] });
-      });
+      for (const incremental of [false, true]) {
+        const original = store.getSnapshot().documents.find((doc) => doc.path === subject)!.rawSource;
+        await measure(incremental ? "save + path refresh" : "save + full refresh", async () => {
+          const next = `${original}\nEdit ${i} ${incremental}\n`;
+          expect((await safeWriteVaultFile(client, { path: subject, expectedRawSource: original, nextRawSource: next })).status).toBe("saved");
+          const snapshot = await store.refresh(incremental ? { changedPaths: [subject] } : { eagerPaths: [subject] });
+          expect(snapshot.documents.find((doc) => doc.path === subject)?.rawSource).toBe(next);
+        });
+        expect(statCalls).toBe(incremental ? 1 : 10_000);
+        expect(store.getDebugStats().listEntriesCalls).toBe(incremental ? 0 : 1);
+        expect(reads).toBe(2); // baseline check and refreshed content
+      }
     }
     await measure("rename + refresh", async () => {
       const nextTitle = "renamed notebook";
@@ -85,7 +98,9 @@ it.skipIf(process.env.AURIS_VAULT_DISK_BENCHMARK !== "1")("measures a 10k-note V
       }
       expect((await store.refresh({ eagerPaths: [plan.nextPath] })).backlinks[plan.nextPath]).toEqual([path(1999)]);
     });
-    console.log(JSON.stringify(rows));
+    const output = process.env.AURIS_VAULT_BENCHMARK_OUTPUT;
+    if (output) await writeFile(output, JSON.stringify(rows, null, 2), "utf8");
+    else console.log(JSON.stringify(rows));
   } finally {
     await rm(root, { force: true, recursive: true });
   }

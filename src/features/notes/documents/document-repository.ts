@@ -177,11 +177,16 @@ export function createNoteDocument(input: {
 export async function loadNoteDocument(
   client: VaultClient,
   entry: Pick<VaultEntry, "mtime" | "path">,
+  cached?: NoteDocument,
 ) {
   const rawSource = await client.readFile(entry.path);
 
   if (rawSource === null) {
     return null;
+  }
+
+  if (cached?.rawSource === rawSource) {
+    return cached.mtime === entry.mtime ? cached : { ...cached, mtime: entry.mtime };
   }
 
   const format = getFormatDescriptor(entry.path);

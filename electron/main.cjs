@@ -188,7 +188,6 @@ const { createTerminalSessionRecoveryStore } = require("./terminal-session-recov
 const { createTerminalSessionCatalog } = require("./terminal-session-catalog.cjs");
 const { createTerminalProjectDirectories, TERMINAL_FOCUS_SCOPE } = require("./terminal-project-directories.cjs");
 const { createTerminalTranscriptService } = require("./terminal-transcript-service.cjs");
-const { createTerminalAgentStatusService } = require("./terminal-agent-status-service.cjs");
 const { createCloseAttemptTracker } = require("./close-attempt-tracker.cjs");
 const {
   collectMarkdownOpenPaths,
@@ -291,6 +290,10 @@ let nextServerUrl = null;
 let desktopConfig = createDefaultDesktopConfig();
 let pluginRuntime = createEmptyPluginRuntime();
 let pendingVaultChangeSignal = null;
+let pendingVaultChange = null;
+let watchedVaultRoot = null;
+const vaultWriteTemps = new Set();
+
 let runtimeStateFallback = createDefaultRuntimeState();
 let runtimeStateRepository = null;
 let aiLibraryRepository = null;
@@ -305,7 +308,6 @@ const terminalResumeRequests = new Map();
 let terminalTranscriptService = null;
 let notesRecoveryStore = null;
 let terminalSessionUnsubscribers = [];
-let terminalAgentStatusService = null;
 let terminalVisibleSessionIds = new Set();
 let terminalActiveSessionId = null;
 const terminalNotificationCooldowns = new Map();
@@ -1694,6 +1696,10 @@ function importLegacyAssessmentHistory(records) {
 }
 
 function closeVaultWatcher() {
+  watchedVaultRoot = null;
+  if (pendingVaultChangeSignal) clearTimeout(pendingVaultChangeSignal);
+  pendingVaultChangeSignal = null;
+  pendingVaultChange = null;
   if (!vaultWatcher) {
     return;
   }
@@ -1707,22 +1713,26 @@ function closeVaultWatcher() {
   vaultWatcher = null;
 }
 
-function emitVaultChanged() {
+function emitVaultChanged(change) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
 
-  mainWindow.webContents.send("shadowing:vault:changed");
+  mainWindow.webContents.send("shadowing:vault:changed", change);
 }
 
-function scheduleVaultChanged() {
-  if (pendingVaultChangeSignal) {
-    clearTimeout(pendingVaultChangeSignal);
-  }
+function scheduleVaultChanged(relativePath) {
+  pendingVaultChange ??= { paths: new Set(), full: false };
+  if (relativePath) pendingVaultChange.paths.add(relativePath);
+  else pendingVaultChange.full = true;
+
+  if (pendingVaultChangeSignal) return; // Bound delivery latency during continuous edits.
 
   pendingVaultChangeSignal = setTimeout(() => {
     pendingVaultChangeSignal = null;
-    emitVaultChanged();
+    const change = pendingVaultChange;
+    pendingVaultChange = null;
+    emitVaultChanged({ paths: [...change.paths], full: change.full });
   }, 120);
 }
 
@@ -1753,23 +1763,6 @@ function sendTerminalEvent(channel, payload) {
   }
 
   mainWindow.webContents.send(channel, payload);
-}
-
-function getTerminalAgentStatusService() {
-  if (terminalAgentStatusService) {
-    return terminalAgentStatusService;
-  }
-  terminalAgentStatusService = createTerminalAgentStatusService({
-    logger: writeStartupLog,
-  });
-  terminalAgentStatusService.onEvent((event) => {
-    try {
-      getTerminalSessionManager().handleAgentHookEvent(event);
-    } catch (error) {
-      writeStartupLog(`terminal:agent-hook-dispatch-error: ${error?.message || error}`);
-    }
-  });
-  return terminalAgentStatusService;
 }
 
 function updateTerminalBadgeCount() {
@@ -2058,13 +2051,26 @@ async function refreshVaultWatcher() {
   }
 
   try {
-    vaultWatcher = fsSync.watch(
+    const watcher = fsSync.watch(
       vaultPath,
       { recursive: process.platform !== "linux" },
-      () => {
-        scheduleVaultChanged();
+      (_eventType, filename) => {
+        if (vaultWatcher !== watcher) return;
+        if (!filename) {
+          scheduleVaultChanged();
+          return;
+        }
+        if (vaultWriteTemps.has(path.resolve(vaultPath, filename))) return;
+        scheduleVaultChanged(filename.replace(/\\/g, "/"));
       },
     );
+    vaultWatcher = watcher;
+    watchedVaultRoot = vaultPath;
+    watcher.on("error", (error) => {
+      if (vaultWatcher !== watcher) return;
+      writeStartupLog(`vaultWatcher:error ${error?.stack ?? error}`);
+      scheduleVaultChanged();
+    });
   } catch (error) {
     writeStartupLog(`vaultWatcher:error ${error?.stack ?? error}`);
   }
@@ -2208,6 +2214,8 @@ async function writeFileAtomically(targetPath, content, options, beforeRename) {
     `.${path.basename(resolvedTarget)}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`,
   );
 
+  // Watcher events from our atomic temporary file are not Vault changes.
+  vaultWriteTemps.add(temporaryPath);
   let existingStat = null;
   try {
     existingStat = await fs.stat(resolvedTarget);
@@ -2227,6 +2235,8 @@ async function writeFileAtomically(targetPath, content, options, beforeRename) {
   } catch (error) {
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;
+  } finally {
+    setTimeout(() => vaultWriteTemps.delete(temporaryPath), 2_000).unref();
   }
 }
 
@@ -2601,11 +2611,8 @@ function getMcpInstallerOptions() {
 }
 
 async function getVaultPath() {
-  if (!desktopConfig.vaultPath) {
-    return null;
-  }
-
-  return (await pathExists(desktopConfig.vaultPath)) ? desktopConfig.vaultPath : null;
+  const configuredRoot = desktopConfig.vaultPath;
+  return configuredRoot && await pathExists(configuredRoot) ? configuredRoot : null;
 }
 
 async function getVideoLibraryPath() {
@@ -2833,8 +2840,9 @@ function serializeVaultMutation(operation) {
   return next;
 }
 
-async function getVaultFileOperations() {
+async function getVaultFileOperations(expectedRoot) {
   const vaultPath = await getVaultPath();
+  if (expectedRoot !== undefined && expectedRoot !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
   if (!vaultPath) {
     throw new Error("Please choose a local vault folder first.");
   }
@@ -2847,9 +2855,10 @@ async function getVaultFileOperations() {
   };
 }
 
-async function resolveVaultTarget(relativePath) {
+async function resolveVaultTarget(relativePath, expectedRoot) {
   const safeRelativePath = assertRelativePath(relativePath);
-  const { operations, vaultPath } = await getVaultFileOperations();
+  // The renderer's expected root is a guard, never an authorization to select a root.
+  const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
   return {
     absoluteTarget: await operations.resolve(safeRelativePath),
     safeRelativePath,
@@ -3053,8 +3062,8 @@ async function pickVaultDirectory() {
     vaultPath,
   });
   await refreshVaultWatcher();
-  await loadPluginRuntime();
   scheduleVaultChanged();
+  await loadPluginRuntime();
 
   return getVaultDirectoryInfo();
 }
@@ -3079,8 +3088,8 @@ async function pickVaultFile() {
     vaultPath,
   });
   await refreshVaultWatcher();
-  await loadPluginRuntime();
   scheduleVaultChanged();
+  await loadPluginRuntime();
 
   return {
     ...(await getVaultDirectoryInfo()),
@@ -3155,8 +3164,8 @@ async function setVaultRoot(requestedPath) {
     vaultPath: normalized,
   });
   await refreshVaultWatcher();
-  await loadPluginRuntime();
   scheduleVaultChanged();
+  await loadPluginRuntime();
 
   return getVaultDirectoryInfo();
 }
@@ -3201,8 +3210,8 @@ async function removeVaultRoot(requestedPath) {
     vaultPath: nextVaultPath,
   });
   await refreshVaultWatcher();
-  await loadPluginRuntime();
   scheduleVaultChanged();
+  await loadPluginRuntime();
 
   return listVaultRoots();
 }
@@ -4739,10 +4748,26 @@ function registerDesktopHandlers() {
     return getVaultDirectoryInfo();
   });
 
-  ipcMain.handle("shadowing:vault:list-files", async (event) => {
+  ipcMain.handle("shadowing:vault:list-files", async (event, expectedRoot) => {
     requireTrustedMainEvent(event);
     const vaultPath = await getVaultPath();
+    if (expectedRoot !== undefined && expectedRoot !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
     return vaultPath ? walkVaultFiles(vaultPath) : [];
+  });
+
+  ipcMain.handle("shadowing:vault:stat-file", async (event, relativePath, expectedRoot) => {
+    requireTrustedMainEvent(event);
+    const target = await resolveVaultTarget(relativePath);
+    if (target.vaultPath !== expectedRoot) return null;
+    const metadata = await fs.stat(target.absoluteTarget).catch(() => null);
+    if (!metadata?.isFile()) return null;
+    return {
+      absolutePath: target.absoluteTarget,
+      fileName: path.basename(target.absoluteTarget),
+      mtime: metadata.mtime.toISOString(),
+      relativePath: target.safeRelativePath,
+      size: metadata.size,
+    };
   });
 
   ipcMain.handle("shadowing:vault:pick-directory", async (event) => {
@@ -4785,9 +4810,9 @@ function registerDesktopHandlers() {
     });
   });
 
-  ipcMain.handle("shadowing:vault:read-file", async (event, relativePath) => {
+  ipcMain.handle("shadowing:vault:read-file", async (event, relativePath, expectedRoot) => {
     requireTrustedMainEvent(event);
-    const target = await resolveVaultTarget(relativePath);
+    const target = await resolveVaultTarget(relativePath, expectedRoot);
     return (await pathExists(target.absoluteTarget))
       ? fs.readFile(target.absoluteTarget, "utf8")
       : null;
@@ -4827,18 +4852,18 @@ function registerDesktopHandlers() {
     });
   });
 
-  ipcMain.handle("shadowing:vault:rename-file", async (event, fromPath, toPath) => {
+  ipcMain.handle("shadowing:vault:rename-file", async (event, fromPath, toPath, expectedRoot) => {
     requireTrustedMainEvent(event);
-    const { operations } = await getVaultFileOperations();
+    const { operations } = await getVaultFileOperations(expectedRoot);
     return serializeVaultMutation(async () => {
       await operations.move(fromPath, toPath);
       scheduleVaultChanged();
     });
   });
 
-  ipcMain.handle("shadowing:vault:move-file", async (event, fromPath, toPath) => {
+  ipcMain.handle("shadowing:vault:move-file", async (event, fromPath, toPath, expectedRoot) => {
     requireTrustedMainEvent(event);
-    const { operations } = await getVaultFileOperations();
+    const { operations } = await getVaultFileOperations(expectedRoot);
     return serializeVaultMutation(async () => {
       await operations.move(fromPath, toPath);
       scheduleVaultChanged();
@@ -4850,9 +4875,9 @@ function registerDesktopHandlers() {
     await revealPluginsDirectory();
   });
 
-  ipcMain.handle("shadowing:vault:save-file", async (event, relativePath, content) => {
+  ipcMain.handle("shadowing:vault:save-file", async (event, relativePath, content, expectedRoot) => {
     requireTrustedMainEvent(event);
-    const target = await resolveVaultTarget(relativePath);
+    const target = await resolveVaultTarget(relativePath, expectedRoot);
     return serializeVaultMutation(async () => {
       await fs.mkdir(path.dirname(target.absoluteTarget), { recursive: true });
       if (typeof content === "string") {
@@ -4860,7 +4885,10 @@ function registerDesktopHandlers() {
       } else {
         await writeFileAtomically(target.absoluteTarget, Buffer.from(content));
       }
-      scheduleVaultChanged();
+      // The write may complete after the user switches to a different root.
+      if (target.vaultPath === watchedVaultRoot || (!watchedVaultRoot && target.vaultPath === await getVaultPath())) {
+        scheduleVaultChanged(target.safeRelativePath);
+      }
     });
   });
 

@@ -637,14 +637,15 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
       invoke("shadowing:vault:copy-file", fromPath, toPath),
     createDirectory: (relativePath) => invoke("shadowing:vault:create-directory", relativePath),
     getDirectoryInfo: () => invoke("shadowing:vault:get-directory-info"),
-    listFiles: () => invoke("shadowing:vault:list-files"),
-    moveFile: (fromPath, toPath) => invoke("shadowing:vault:move-file", fromPath, toPath),
+    listFiles: (expectedRoot) => invoke("shadowing:vault:list-files", expectedRoot),
+    statFile: (relativePath, expectedRoot) => invoke("shadowing:vault:stat-file", relativePath, expectedRoot),
+    moveFile: (fromPath, toPath, expectedRoot) => invoke("shadowing:vault:move-file", fromPath, toPath, expectedRoot),
     onDidChange: (listener) => {
       if (typeof listener !== "function") {
         return () => undefined;
       }
 
-      const handler = () => listener();
+      const handler = (_event, change) => listener(change);
       ipcRenderer.on(VAULT_CHANGED_CHANNEL, handler);
 
       return () => {
@@ -655,16 +656,16 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
     removeRoot: (rootPath) => invoke("shadowing:vault:remove-root", rootPath),
     pickDirectory: () => invoke("shadowing:vault:pick-directory"),
     pickFile: () => invoke("shadowing:vault:pick-file"),
-    readFile: (relativePath) => invoke("shadowing:vault:read-file", relativePath),
-    renameFile: (fromPath, toPath) =>
-      invoke("shadowing:vault:rename-file", fromPath, toPath),
+    readFile: (relativePath, expectedRoot) => invoke("shadowing:vault:read-file", relativePath, expectedRoot),
+    renameFile: (fromPath, toPath, expectedRoot) =>
+      invoke("shadowing:vault:rename-file", fromPath, toPath, expectedRoot),
     removeFile: (relativePath) => invoke("shadowing:vault:remove-file", relativePath),
     restoreLastDeleted: () => invoke("shadowing:vault:restore-last-deleted"),
     revealFile: (relativePath) => invoke("shadowing:vault:reveal-file", relativePath),
     revealPluginsDirectory: () => invoke("shadowing:vault:reveal-plugins-directory"),
     trashRoot: (rootPath) => invoke("shadowing:vault:trash-root", rootPath),
-    saveFile: (relativePath, content) =>
-      invoke("shadowing:vault:save-file", relativePath, content),
+    saveFile: (relativePath, content, expectedRoot) =>
+      invoke("shadowing:vault:save-file", relativePath, content, expectedRoot),
     // 在已授权的根之间切换。主进程只接受 list-roots 里出现过的路径——理由见
     // main.cjs 的 setVaultRoot 注释（否则笔记读写会被升级成任意文件读取）。
     setRoot: (rootPath) => invoke("shadowing:vault:set-root", rootPath),

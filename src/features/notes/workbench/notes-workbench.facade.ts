@@ -15,7 +15,7 @@ import { buildNoteHtmlExport } from "@/features/notes/export/note-export";
 import { buildLearningPanelModel } from "@/features/notes/integrations/learning-panel-model";
 import { setNoteTags } from "@/features/notes/documents/note-tags";
 import { slugifyNoteFileName } from "@/features/notes/documents/rename-note-plan";
-import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
+import { getEditedFilenameTitle } from "@/features/notes/workbench/notes-filename-title";
 import { sanitizeNoteFileName } from "@/features/notes/note-model";
 import { getFileExportService } from "@/platform/services";
 import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
@@ -311,33 +311,31 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     workspaceRef.current = workspace;
   }, [workspace]);
 
-  // ── Keep the file name in sync with the note title ────────────────────────
-  // Once a note has fully saved (no longer dirty), if its title now maps to a
-  // different file name than the file currently has, rename the file to match
-  // and cascade every wiki link. Gated on !dirty so it only fires after the
-  // user stops typing — never mid-keystroke — and a short debounce smooths out
-  // the final settle. Empty/placeholder titles and case-only differences are
-  // skipped; collisions are refused inside handleRenameNoteToTitle. After a
-  // successful rename the new file name equals the slug, so this never loops.
-  const lastAttemptedTitleSyncRef = useRef<{ path: string; title: string } | null>(
-    null,
-  );
-  // Only auto-rename notes the user has actually edited this session. Without
-  // this, merely *opening* a legacy note whose file name never matched its
-  // title would rewrite it (and every link to it) — browsing must never mutate
-  // files. A note enters this set synchronously the moment its content changes
-  // (see handleDocumentChangeWithEditTracking) rather than by observing the
-  // dirty flag, which can toggle true→false too fast for an effect to catch.
-  const editedSinceOpenRef = useRef<Set<string>>(new Set());
+  // Capture the source before the first local edit and the latest source in
+  // that burst. Compare titles only after saving, not on every keystroke. An
+  // imported file name is independent of its heading until the user edits it.
+  const localTitleEditsRef = useRef(new Map<string, { before: string; after: string }>());
+  useEffect(() => {
+    localTitleEditsRef.current = new Map();
+  }, [client.rootPath]);
+  useEffect(() => {
+    const localTitleEdits = localTitleEditsRef.current;
+    for (const path of localTitleEdits.keys()) {
+      if (!workspace.openTabs.includes(path)) localTitleEdits.delete(path);
+    }
+  }, [workspace.openTabs]);
 
-  // Any content edit (typing, tag edits, MCP writes) marks the note as edited so
-  // the title→filename sync may act on it. Wrapping here keeps the marking in
-  // lock-step with the change itself.
   const handleDocumentChangeWithEditTracking = useCallback(
     (path: string, rawSource: string) => {
-      editedSinceOpenRef.current.add(path);
-      // Retry a failed title sync on a later edit, without a render retry loop.
-      lastAttemptedTitleSyncRef.current = null;
+      if (getFormatDescriptor(path).id === "markdown") {
+        const localTitleEdits = localTitleEditsRef.current;
+        const before = localTitleEdits.get(path)?.before ?? (
+          activeDocumentRef.current?.path === path
+            ? activeDocumentRef.current
+            : documentsRef.current.find((doc) => doc.path === path)
+        )?.rawSource;
+        if (before !== undefined) localTitleEdits.set(path, { before, after: rawSource });
+      }
       handleDocumentChange(path, rawSource);
     },
     [handleDocumentChange],
@@ -394,44 +392,22 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   }, [handleDocumentChangeWithEditTracking, pendingMcpEdit, setErrorMessage]);
 
   useEffect(() => {
-    const document = activeDocument;
-
-    if (!document) {
-      return;
-    }
-
-    const path = document.path;
-
-    if (dirtyPaths[path] || !editedSinceOpenRef.current.has(path)) {
-      return;
-    }
-
-    const title = document.parsed.title?.trim() ?? "";
-
-    if (!title || title === NEW_NOTE_BODY_PLACEHOLDER) {
-      return;
-    }
-
-    const targetSlug = slugifyNoteFileName(title);
-
-    if (targetSlug.toLowerCase() === document.basename.toLowerCase()) {
-      return;
-    }
-
-    // Don't retry the exact same (path, title) we just attempted — e.g. when a
-    // name collision blocked the rename — or we'd spin every render.
-    if (
-      lastAttemptedTitleSyncRef.current?.path === path &&
-      lastAttemptedTitleSyncRef.current?.title === title
-    ) {
-      return;
-    }
+    if (!activeDocument || dirtyPaths[activeDocument.path]) return;
+    const { path, basename, rawSource } = activeDocument;
+    const edit = localTitleEditsRef.current.get(path);
+    if (!edit) return;
 
     const timer = window.setTimeout(() => {
-      lastAttemptedTitleSyncRef.current = { path, title };
-      void handleRenameNoteToTitle(path, title);
+      // An edit can arrive before React cleans up this timer. Consume only the
+      // exact burst we observed, and never replay it on a later watcher update.
+      const localTitleEdits = localTitleEditsRef.current;
+      if (localTitleEdits.get(path) !== edit) return;
+      localTitleEdits.delete(path);
+      const title = getEditedFilenameTitle(path, edit.before, edit.after, rawSource);
+      if (title && slugifyNoteFileName(title).toLowerCase() !== basename.toLowerCase()) {
+        void handleRenameNoteToTitle(path, title);
+      }
     }, TITLE_FILENAME_SYNC_DEBOUNCE_MS);
-
     return () => window.clearTimeout(timer);
   }, [activeDocument, dirtyPaths, handleRenameNoteToTitle]);
 

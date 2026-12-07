@@ -1,5 +1,5 @@
 import type { DesktopVaultService } from "@/platform/desktop/vault-service";
-import type { VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
+import type { VaultChange, VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
 import { isHiddenVaultPath } from "@/features/notes/vault/vault-path";
 
 export type DesktopVaultClient = VaultClient & {
@@ -22,7 +22,9 @@ function toVaultEntry(
 }
 
 export function createDesktopVaultClient(service: DesktopVaultService): DesktopVaultClient {
+  let rootRequest = 0;
   const client: DesktopVaultClient = {
+    rootScopedIo: true,
     async copyEntry(fromPath: string, toPath: string) {
       await service.copyEntry(fromPath, toPath);
     },
@@ -33,39 +35,47 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       await service.removeMarkdownFile(path);
     },
     async getDirectoryInfo() {
+      const request = ++rootRequest;
       const info = await service.getDirectoryInfo();
-      client.rootPath = info.vaultPath ?? null;
+      if (request === rootRequest) client.rootPath = info.vaultPath ?? null;
       return info;
     },
-    async listEntries() {
-      return (await service.listFiles())
+    statEntry: service.statFile ? async (path) => {
+      if (!client.rootPath || isHiddenVaultPath(path)) return null;
+      const record = await service.statFile!(path, client.rootPath);
+      return record ? toVaultEntry(record) : null;
+    } : undefined,
+    async listEntries(expectedRoot?: string) {
+      return (await service.listFiles(expectedRoot ?? client.rootPath ?? undefined))
         .map(toVaultEntry)
         .filter((entry) => !isHiddenVaultPath(entry.path));
     },
-    async moveEntry(fromPath: string, toPath: string) {
-      await service.moveMarkdownFile(fromPath, toPath);
+    async moveEntry(fromPath: string, toPath: string, expectedRoot?: string) {
+      await service.moveMarkdownFile(fromPath, toPath, expectedRoot ?? client.rootPath ?? undefined);
     },
     async openPluginsDirectory() {
       await service.openPluginsDirectory();
     },
     async pickDirectory() {
+      const request = ++rootRequest;
       const info = await service.pickDirectory();
-      client.rootPath = info.vaultPath ?? null;
+      if (request === rootRequest) client.rootPath = info.vaultPath ?? null;
       return info;
     },
     async pickFile() {
       if (!service.pickFile) {
         throw new Error("DESKTOP_VAULT_CAPABILITY_UNAVAILABLE:pickFile");
       }
+      const request = ++rootRequest;
       const selection = await service.pickFile();
-      client.rootPath = selection.directoryInfo.vaultPath ?? null;
+      if (request === rootRequest) client.rootPath = selection.directoryInfo.vaultPath ?? null;
       return selection;
     },
-    async readFile(path: string) {
-      return service.readMarkdownFile(path);
+    async readFile(path: string, expectedRoot?: string) {
+      return service.readMarkdownFile(path, expectedRoot ?? client.rootPath ?? undefined);
     },
-    async renameEntry(fromPath: string, toPath: string) {
-      await service.renameMarkdownFile(fromPath, toPath);
+    async renameEntry(fromPath: string, toPath: string, expectedRoot?: string) {
+      await service.renameMarkdownFile(fromPath, toPath, expectedRoot ?? client.rootPath ?? undefined);
     },
     async restoreLastDeletedEntry() {
       return service.restoreLastDeletedEntry();
@@ -74,11 +84,11 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       await service.revealEntry(path);
     },
     rootPath: null,
-    subscribeToChanges(listener: () => void) {
+    subscribeToChanges(listener: (change?: VaultChange) => void) {
       return service.subscribeToChanges(listener);
     },
-    async writeFile(path: string, content: string) {
-      await service.saveMarkdownFile(path, content);
+    async writeFile(path: string, content: string, expectedRoot?: string) {
+      await service.saveMarkdownFile(path, content, expectedRoot ?? client.rootPath ?? undefined);
     },
   };
 
