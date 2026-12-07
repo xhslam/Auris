@@ -14,7 +14,7 @@ it("walks exactly the eligible entries irrespective of enumeration order and met
     reverse: fc.boolean(),
   });
   await fc.assert(fc.asyncProperty(selection, async ({ folders, files, reverse }) => {
-    const dirs = new Set(folders);
+    const dirs = new Set<string>(folders);
     const data = new Map<string, (typeof files)[number]>();
     for (const file of files) {
       const segments = [file.folder, ...Array.from({ length: file.depth }, (_, i) => "sub-" + i)].filter(Boolean);
