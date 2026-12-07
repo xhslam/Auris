@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import { useNotesDocuments } from "@/features/notes/workbench/use-notes-documents";
@@ -69,8 +70,10 @@ describe("useNotesDocuments save integrity", () => {
     resetNotesRecoveryMigrationForTests();
   });
 
-  it.each([null, "notes/explicit.md"])("preserves the last note through slow hydration (explicit resume: %s)", async (resumeNoteId) => {
-    const lastPath = "notes/last-opened.md";
+  async function verifySlowHydration(lastPath: string, resumeNoteId: string | null) {
+    window.localStorage.clear();
+    resetNotesRecoveryMigrationForTests();
+    const unmounts: (() => void)[] = [];
     let release!: () => void;
     const loadSpy = vi.spyOn(recoveryStore, "loadNotesHotExitWorkspace").mockImplementation(async () => {
       await new Promise<void>((resolve) => { release = resolve; });
@@ -91,6 +94,7 @@ describe("useNotesDocuments save integrity", () => {
         return { workspace, setWorkspace };
       };
       const { result, unmount } = renderHook(useWorkbench);
+      unmounts.push(unmount);
       await act(async () => { release(); });
       expect(result.current.workspace.activePath).toBe(resumeNoteId ?? lastPath);
       expect(loadWorkspaceState(window.localStorage).activePath).toBe(resumeNoteId ?? lastPath);
@@ -100,9 +104,22 @@ describe("useNotesDocuments save integrity", () => {
       // Remount without an explicit link must restore the latest user choice.
       loadSpy.mockRestore();
       const reopened = renderHook(() => useWorkspacePersistence("C:/vault"));
+      unmounts.push(reopened.unmount);
       await waitFor(() => expect(reopened.result.current[0].activePath).toBe("notes/new-choice.md"));
-      reopened.unmount();
-    } finally { loadSpy.mockRestore(); }
+    } finally {
+      for (const unmount of unmounts.reverse()) unmount();
+      loadSpy.mockRestore();
+    }
+  }
+
+  it("preserves the last note through slow hydration unless resume is explicit (eafef43)", async () => {
+    await verifySlowHydration("notes/last-opened.md", null);
+    await verifySlowHydration("notes/last-opened.md", "notes/explicit.md");
+    const stem = fc.array(fc.constantFrom("a", "b", "2", "笔", "-"), { minLength: 1, maxLength: 8 })
+      .map(chars => chars.join(""));
+    await fc.assert(fc.asyncProperty(stem, fc.option(stem), async (last, explicit) => {
+      await verifySlowHydration(`notes/last-${last}.md`, explicit === null ? null : `notes/explicit-${explicit}.md`);
+    }), { seed: 140, numRuns: 20 });
   });
 
   it("keeps edits arriving while saved-draft cleanup is awaiting IO", async () => {

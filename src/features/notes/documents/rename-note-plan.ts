@@ -20,7 +20,7 @@ type RenameNotePlan = {
   writes: RenameNoteWrite[];
 };
 
-function slugifyFileName(value: string) {
+export function slugifyNoteFileName(value: string) {
   return (
     value
       .trim()
@@ -30,12 +30,6 @@ function slugifyFileName(value: string) {
       .replace(/-+/g, "-")
       .replace(/^-|-$/g, "") || "untitled-note"
   );
-}
-
-// Exposed so callers (e.g. the title→filename auto-sync) can cheaply tell
-// whether a title would map to a different filename before triggering a rename.
-export function slugifyNoteFileName(value: string) {
-  return slugifyFileName(value);
 }
 
 function rewriteDocumentTitle(document: NoteDocument, nextTitle: string) {
@@ -50,7 +44,7 @@ function rewriteDocumentTitle(document: NoteDocument, nextTitle: string) {
 function buildNextPath(path: string, nextTitle: string) {
   const normalizedPath = path.replace(/\\/g, "/");
   const pathSegments = normalizedPath.split("/");
-  pathSegments[pathSegments.length - 1] = `${slugifyFileName(nextTitle)}.md`;
+  pathSegments[pathSegments.length - 1] = `${slugifyNoteFileName(nextTitle)}.md`;
   return pathSegments.join("/");
 }
 

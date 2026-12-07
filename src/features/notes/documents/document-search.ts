@@ -79,88 +79,44 @@ export function getSearchableDocument(document: NoteDocument): SearchableDocumen
   return cached;
 }
 
-function matchesTagFilters(searchable: SearchableDocument, tagFilters: string[]) {
-  if (tagFilters.length === 0) {
-    return true;
+function scoreMatch(document: SearchableDocument, { tagFilters, textTerms }: ParsedSearchQuery) {
+  for (const tag of tagFilters) {
+    if (!document.tagSetLower.has(tag)) return -1;
   }
 
-  return tagFilters.every((filter) => searchable.tagSetLower.has(filter));
-}
-
-function matchesTextTerm(searchable: SearchableDocument, term: string) {
-  return (
-    searchable.pathLower.includes(term) ||
-    searchable.titleLower.includes(term) ||
-    searchable.bodyLower.includes(term) ||
-    searchable.tagsLower.some((tag) => tag.includes(term)) ||
-    searchable.headingsLower.some((heading) => heading.includes(term))
-  );
-}
-
-function matchesDocument(searchable: SearchableDocument, parsed: ParsedSearchQuery) {
-  if (!matchesTagFilters(searchable, parsed.tagFilters)) {
-    return false;
+  let score = 0;
+  for (const term of textTerms) {
+    const weight = (document.titleLower.includes(term) ? 4 : 0) +
+      (document.headingsLower.some(heading => heading.includes(term)) ? 2 : 0) +
+      (document.tagsLower.some(tag => tag.includes(term)) ? 2 : 0) +
+      (document.pathLower.includes(term) ? 1 : 0) +
+      (document.bodyLower.includes(term) ? 1 : 0);
+    if (!weight) return -1;
+    score += weight;
   }
-
-  return parsed.textTerms.every((term) => matchesTextTerm(searchable, term));
-}
-
-function scoreDocument(searchable: SearchableDocument, parsed: ParsedSearchQuery) {
-  let score = parsed.tagFilters.length * 3;
-  const title = searchable.titleLower;
-  const path = searchable.pathLower;
-  const body = searchable.bodyLower;
-
-  parsed.textTerms.forEach((term) => {
-    if (title.includes(term)) {
-      score += 4;
-    }
-
-    if (searchable.headingsLower.some((heading) => heading.includes(term))) {
-      score += 2;
-    }
-
-    if (searchable.tagsLower.some((tag) => tag.includes(term))) {
-      score += 2;
-    }
-
-    if (path.includes(term)) {
-      score += 1;
-    }
-
-    if (body.includes(term)) {
-      score += 1;
-    }
-  });
-
   return score;
 }
 
 export function searchDocuments(documents: NoteDocument[], query: string) {
   const parsed = parseSearchQuery(query);
+  if (parsed.tagFilters.length === 0 && parsed.textTerms.length === 0) return documents;
 
-  if (parsed.tagFilters.length === 0 && parsed.textTerms.length === 0) {
-    return documents;
+  // All tag-matching documents have the same tag bonus. Group by text score
+  // and keep vault order within a score, rather than sorting every match.
+  const byScore = new Map<number, NoteDocument[]>();
+  for (const document of documents) {
+    const score = scoreMatch(getSearchableDocument(document), parsed);
+    if (score < 0) continue;
+    const bucket = byScore.get(score);
+    if (bucket) bucket.push(document);
+    else byScore.set(score, [document]);
   }
-
-  const matches: Array<{ document: NoteDocument; index: number; score: number }> = [];
-
-  for (let index = 0; index < documents.length; index++) {
-    const document = documents[index];
-    const searchable = getSearchableDocument(document);
-
-    if (matchesDocument(searchable, parsed)) {
-      matches.push({
-        document,
-        index,
-        score: scoreDocument(searchable, parsed),
-      });
-    }
+  if (byScore.size <= 1) return byScore.values().next().value ?? [];
+  const results: NoteDocument[] = [];
+  for (const [, bucket] of [...byScore].sort(([left], [right]) => right - left)) {
+    for (const document of bucket) results.push(document);
   }
-
-  return matches
-    .sort((left, right) => right.score - left.score || left.index - right.index)
-    .map((entry) => entry.document);
+  return results;
 }
 
 export function collectDocumentTags(

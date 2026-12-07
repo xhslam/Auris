@@ -1,5 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopReviewNavigation } from "@/components/desktop/desktop-app-sidebar";
 import { ReviewPageClient } from "@/components/review/review-page-client";
@@ -64,7 +65,7 @@ describe("daily evaluation calendar", () => {
     expect(await screen.findByRole("heading", { name: "Day 3" })).toBeInTheDocument();
   });
 
-  it("fills on the 21st recorded day and starts a new cycle on the next recorded day", async () => {
+  it("fills from the bottom and wraps after every 21 recorded days (1cbf5bf)", async () => {
     let recordedDays = 0;
     let notifyChange: (() => void) | undefined;
     vi.mocked(getDesktopBridge).mockReturnValue({
@@ -83,13 +84,19 @@ describe("daily evaluation calendar", () => {
     render(<ReviewPageClient />);
     expect(screen.getByRole("heading", { name: "Day 0" })).toHaveStyle({ backgroundSize: "100% 0%" });
 
-    for (const [count, day] of [[20, 20], [21, 21], [22, 1], [42, 21]]) {
+    const verify = async (count: number, day: number) => {
       recordedDays = count;
-      act(() => notifyChange?.());
-      const heading = await screen.findByRole("heading", { name: `Day ${day}` });
+      // Await the refresh even when the previous count had the same visible day.
+      await act(async () => { notifyChange?.(); });
+      const heading = screen.getByRole("heading", { name: `Day ${day}` });
       expect(heading).toHaveAccessibleDescription(`日记周期：${day} / 21 天`);
       expect(heading).toHaveStyle({ backgroundSize: `100% ${day / 21 * 100}%` });
-    }
+    };
+    await verify(21, 21);
+    await verify(22, 1);
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 12 }), fc.integer({ min: 1, max: 21 }), async (cycles, day) => {
+      await verify(cycles * 21 + day, day);
+    }), { seed: 12121, numRuns: 30 });
   });
 
   it.each([

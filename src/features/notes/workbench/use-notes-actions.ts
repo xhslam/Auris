@@ -5,7 +5,7 @@ import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
 import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
 import { buildMoveEntryPlan } from "@/features/notes/documents/move-entry-plan";
-import { buildRenameNotePlan } from "@/features/notes/documents/rename-note-plan";
+import { buildRenameNotePlan, slugifyNoteFileName } from "@/features/notes/documents/rename-note-plan";
 import { safeWriteVaultFile } from "@/features/notes/vault/vault-safe-write";
 import { recordNotesHistoryVersion } from "@/features/notes/persistence/notes-recovery-store";
 import {
@@ -77,18 +77,6 @@ type UseNotesActionsInput = {
   vaultStore: VaultStoreLike;
 };
 
-function slugifyFileName(value: string) {
-  return (
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{Letter}\p{Number}\s-]/gu, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "") || "untitled-note"
-  );
-}
-
 function buildNewNoteSource() {
   return `${NEW_NOTE_BODY_PLACEHOLDER}\n`;
 }
@@ -147,12 +135,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
 
     let counter = existingPaths.size + 1;
     let baseTitle = `Study Note ${counter}`;
-    let nextPath = buildPath(slugifyFileName(baseTitle));
+    let nextPath = buildPath(slugifyNoteFileName(baseTitle));
 
     while (existingPaths.has(nextPath.toLowerCase())) {
       counter += 1;
       baseTitle = `Study Note ${counter}`;
-      nextPath = buildPath(slugifyFileName(baseTitle));
+      nextPath = buildPath(slugifyNoteFileName(baseTitle));
     }
 
     try {

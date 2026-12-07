@@ -27,7 +27,22 @@ export function selectDocumentBacklinks(
     return [];
   }
 
-  return activeDocument.parsed.backlinks
-    .map((path) => documents.find((document) => document.path === path) ?? null)
-    .filter((document): document is NoteDocument => document !== null);
+  const paths = activeDocument.parsed.backlinks;
+  // A few direct lookups cost less than indexing the entire vault.
+  if (paths.length <= 24) {
+    return paths
+      .map(path => documents.find(document => document.path === path))
+      .filter((document): document is NoteDocument => document !== undefined);
+  }
+
+  const firstByPath = new Map<string, NoteDocument>();
+  for (const document of documents) {
+    if (!firstByPath.has(document.path)) firstByPath.set(document.path, document);
+  }
+  const backlinks: NoteDocument[] = [];
+  for (const path of paths) {
+    const document = firstByPath.get(path);
+    if (document) backlinks.push(document);
+  }
+  return backlinks;
 }
