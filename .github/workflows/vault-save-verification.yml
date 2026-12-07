@@ -1,0 +1,42 @@
+name: Vault save verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/vault-save-verification.yml'
+      - 'tests/electron/notes-vault-save-smoke.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vault-save:
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'fix/vault-incremental-save' && github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      AURIS_VAULT_DISK_BENCHMARK: "1"
+      AURIS_VAULT_BENCHMARK_OUTPUT: vault-verify-evidence/disk-benchmark.json
+      AURIS_VAULT_SMOKE_OUT: vault-verify-evidence
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node -e "require('node:fs').mkdirSync('vault-verify-evidence', { recursive:true })"
+      - name: 10,000-file disk benchmark
+        run: npm test -- tests/unit/notes/large-vault-disk-benchmark.test.ts
+      - name: Real Electron Vault save and watcher
+        run: node tests/electron/notes-vault-save-smoke.cjs
+      - name: Upload synthetic test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vault-save-${{ matrix.os }}
+          path: vault-verify-evidence/
+          retention-days: 7
