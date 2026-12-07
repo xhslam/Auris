@@ -259,6 +259,10 @@ export function createVaultStore(
     reuseParsed = false,
   ) {
     const expectedRoot = client.rootPath;
+    const readClient = client.rootScopedIo && expectedRoot !== null ? {
+      ...client,
+      readFile: (path: string) => client.readFile(path, expectedRoot),
+    } : client;
     const entriesToRead = entries.filter(
       (entry) => isEditableFile(entry) && pathsToRead.has(entry.path),
     );
@@ -268,7 +272,7 @@ export function createVaultStore(
       VAULT_READ_CONCURRENCY,
       async (entry) => {
         stats.readFileCalls += 1;
-        const document = await loadNoteDocument(client, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
+        const document = await loadNoteDocument(readClient, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
         return {
           document,
           entry,
@@ -371,7 +375,7 @@ export function createVaultStore(
     stats.executedRefreshCount += 1;
 
     const expectedRoot = client.rootPath;
-    const rawEntries = await client.listEntries();
+    const rawEntries = await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
     // During initial startup the directory-info request may resolve in parallel.
     if (expectedRoot !== null) requireSameRoot(expectedRoot);
     syncRoot();
@@ -444,6 +448,12 @@ export function createVaultStore(
     return publish(entries);
   }
 
+  function updateWarmCoverage() {
+    if (!fullyIndexed) fullyIndexed = snapshot.entries.every((entry) =>
+      !isEditableFile(entry) || documentCache.has(entry.path),
+    );
+  }
+
   async function triggerDrain(): Promise<void> {
     if (isExecuting) return;
     if (pendingRefresh === null && pendingLoad === null) return;
@@ -457,7 +467,10 @@ export function createVaultStore(
 
           // If there were pending loads, merge their paths into eagerPaths
           if (pendingLoad !== null) {
-            pendingLoad.paths.forEach((p) => req.eagerPaths.add(p));
+            const cachedRootMatches = snapshot.rootPath === client.rootPath;
+            pendingLoad.paths.forEach((p) => {
+              if (!cachedRootMatches || !documentCache.has(p)) req.eagerPaths.add(p);
+            });
             const loadDeferreds = pendingLoad.deferreds;
             pendingLoad = null;
             req.deferreds.push(...loadDeferreds);
@@ -490,8 +503,9 @@ export function createVaultStore(
             );
             if (missingPaths.length > 0) {
               await readEntries(snapshot.entries, new Set(missingPaths));
+              updateWarmCoverage();
             }
-            const result = publish(snapshot.entries);
+            const result = missingPaths.length > 0 ? publish(snapshot.entries) : snapshot;
             req.deferreds.forEach((d) => d.resolve(result));
           } catch (error) {
             req.deferreds.forEach((d) => d.reject(error));
@@ -591,6 +605,7 @@ export function createVaultStore(
       isExecuting = true;
       try {
         await readEntries(snapshot.entries, new Set(missingPaths));
+        updateWarmCoverage();
         return publish(snapshot.entries);
       } finally {
         isExecuting = false;

@@ -11,19 +11,19 @@ export type DesktopVaultService = {
   copyEntry: (fromPath: string, toPath: string) => Promise<void>;
   createDirectory: (relativePath: string) => Promise<void>;
   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
-  listFiles: () => Promise<DesktopVaultFileRecord[]>;
+  listFiles: (expectedRoot?: string) => Promise<DesktopVaultFileRecord[]>;
   statFile?: NonNullable<DesktopBridge["vault"]["statFile"]>;
   listMarkdownFiles: () => Promise<DesktopVaultFileRecord[]>;
-  moveMarkdownFile: (fromPath: string, toPath: string) => Promise<void>;
+  moveMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   openPluginsDirectory: () => Promise<void>;
   pickDirectory: () => Promise<NotesDirectoryInfo>;
   pickFile?: () => Promise<{ directoryInfo: NotesDirectoryInfo; selectedFilePath: string | null }>;
-  readMarkdownFile: (relativePath: string) => Promise<string | null>;
-  renameMarkdownFile: (fromPath: string, toPath: string) => Promise<void>;
+  readMarkdownFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
+  renameMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   removeMarkdownFile: (relativePath: string) => Promise<void>;
   restoreLastDeletedEntry: () => Promise<string | null>;
   revealEntry: (relativePath: string) => Promise<void>;
-  saveMarkdownFile: (relativePath: string, content: string) => Promise<void>;
+  saveMarkdownFile: (relativePath: string, content: string, expectedRoot?: string) => Promise<void>;
   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
 };
 
@@ -59,8 +59,8 @@ function requireVaultCapability<T>(
 }
 
 export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultService {
-  async function listFiles() {
-    return sortFiles(await bridge.vault.listFiles());
+  async function listFiles(expectedRoot?: string) {
+    return sortFiles(await (expectedRoot === undefined ? bridge.vault.listFiles() : bridge.vault.listFiles(expectedRoot)));
   }
 
   const filePicker = bridge.vault.pickFile
@@ -94,8 +94,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
       const files = await listFiles();
       return sortFiles(files.filter(isMarkdownFile));
     },
-    async moveMarkdownFile(fromPath: string, toPath: string) {
-      await requireVaultCapability(bridge.vault.moveFile, "moveFile")(fromPath, toPath);
+    async moveMarkdownFile(fromPath: string, toPath: string, expectedRoot?: string) {
+      await requireVaultCapability(bridge.vault.moveFile, "moveFile")(fromPath, toPath, ...(expectedRoot === undefined ? [] : [expectedRoot] as const));
     },
     async openPluginsDirectory() {
       await bridge.vault.revealPluginsDirectory();
@@ -104,11 +104,11 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
       return toNotesDirectoryInfo(await bridge.vault.pickDirectory());
     },
     ...filePicker,
-    async readMarkdownFile(relativePath: string) {
-      return bridge.vault.readFile(relativePath);
+    async readMarkdownFile(relativePath: string, expectedRoot?: string) {
+      return expectedRoot === undefined ? bridge.vault.readFile(relativePath) : bridge.vault.readFile(relativePath, expectedRoot);
     },
-    async renameMarkdownFile(fromPath: string, toPath: string) {
-      await requireVaultCapability(bridge.vault.renameFile, "renameFile")(fromPath, toPath);
+    async renameMarkdownFile(fromPath: string, toPath: string, expectedRoot?: string) {
+      await requireVaultCapability(bridge.vault.renameFile, "renameFile")(fromPath, toPath, ...(expectedRoot === undefined ? [] : [expectedRoot] as const));
     },
     async removeMarkdownFile(relativePath: string) {
       await bridge.vault.removeFile(relativePath);
@@ -124,8 +124,9 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
         relativePath,
       );
     },
-    async saveMarkdownFile(relativePath: string, content: string) {
-      await bridge.vault.saveFile(relativePath, content);
+    async saveMarkdownFile(relativePath: string, content: string, expectedRoot?: string) {
+      if (expectedRoot === undefined) await bridge.vault.saveFile(relativePath, content);
+      else await bridge.vault.saveFile(relativePath, content, expectedRoot);
     },
     subscribeToChanges(listener: (change?: VaultChange) => void) {
       return bridge.vault.onDidChange(listener);

@@ -5,6 +5,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -48,7 +49,6 @@ import {
   getVaultWriteConflictStaleReason,
   type VaultWriteConflict,
 } from "@/features/notes/vault/vault-write-conflict";
-import { normalizeVaultPath } from "@/features/notes/vault/vault-path";
 import type { VaultSnapshot } from "@/features/notes/vault/vault-types";
 import {
   hasPendingNoteSave,
@@ -70,7 +70,6 @@ const AUTO_SAVE_SETTLE_MS = 2_000;
 const DERIVED_DOCUMENT_DEBOUNCE_MS = 180;
 const DERIVED_INDEX_DEBOUNCE_MS = 180;
 const RECOVERY_CAPTURE_WINDOW_MS = 400;
-const SELF_WRITE_HISTORY_LIMIT = 8;
 
 type UseNotesDocumentsInput = {
   client: NotesRuntimeClient;
@@ -117,33 +116,6 @@ function findDocumentByPath(documents: NoteDocument[], path: string) {
   return documents.find((document) => document.path === path) ?? null;
 }
 
-function rememberSelfWrittenContent(
-  history: Map<string, string[]>,
-  path: string,
-  content: string,
-) {
-  const normalizedPath = normalizeVaultPath(path);
-  const previous = history.get(normalizedPath) ?? [];
-  history.set(
-    normalizedPath,
-    [content, ...previous.filter((entry) => entry !== content)].slice(
-      0,
-      SELF_WRITE_HISTORY_LIMIT,
-    ),
-  );
-}
-
-function isSelfWrittenContent(
-  history: Map<string, string[]>,
-  path: string,
-  content: string | null,
-) {
-  if (content === null) {
-    return false;
-  }
-
-  return (history.get(normalizeVaultPath(path)) ?? []).includes(content);
-}
 
 function resolveResumePath(
   documents: NoteDocument[],
@@ -176,13 +148,16 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     snapshot,
     workspace,
   } = input;
+  const renderedRoot = client.rootPath;
+  const vaultScopeRef = useRef({ root: renderedRoot });
+  const renderScope = vaultScopeRef.current;
+  const usesCurrentRoot = renderScope.root === renderedRoot && snapshot.rootPath === renderedRoot;
   const deriveTimerRef = useRef<Map<string, number>>(new Map());
   const saveBaselineRef = useRef<Map<string, string | null>>(new Map());
   const awaitingSavedSnapshotRef = useRef(new Map<string, { previousSource: string | null }>());
   const saveMetaRef = useRef<Map<string, NoteSaveMeta>>(new Map());
   const dirtyPathsRef = useRef<Record<string, boolean>>({});
   const documentsRef = useRef<NoteDocument[]>([]);
-  const selfWriteHistoryRef = useRef<Map<string, string[]>>(new Map());
   const recoveryCaptureTimerRef = useRef<Map<string, number>>(new Map());
   const recoveryPendingDraftRef = useRef<
     Map<
@@ -212,6 +187,43 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const [writeConflict, setWriteConflict] = useState<VaultWriteConflict | null>(
     null,
   );
+
+  useLayoutEffect(() => {
+    if (vaultScopeRef.current.root === renderedRoot) return;
+    const previousRoot = vaultScopeRef.current.root;
+    vaultScopeRef.current = { root: renderedRoot };
+    for (const [path, document] of Object.entries(liveDocumentsRef.current)) {
+      if (!dirtyPathsRef.current[path]) continue;
+      const draft = recoveryPendingDraftRef.current.get(path) ?? {
+        baseRawSource: saveBaselineRef.current.get(path) ?? null,
+        path,
+        rawSource: document.rawSource,
+        vaultRoot: previousRoot,
+      };
+      void captureNotesRecoveryDraft(draft).catch(() => undefined);
+    }
+    for (const timer of deriveTimerRef.current.values()) window.clearTimeout(timer);
+    for (const timer of recoveryCaptureTimerRef.current.values()) window.clearTimeout(timer);
+    if (backlinksTimerRef.current !== null) window.clearTimeout(backlinksTimerRef.current);
+    backlinksTimerRef.current = null;
+    deriveTimerRef.current.clear();
+    recoveryCaptureTimerRef.current.clear();
+    recoveryPendingDraftRef.current.clear();
+    saveBaselineRef.current.clear();
+    awaitingSavedSnapshotRef.current.clear();
+    saveMetaRef.current.clear();
+    saveChainRef.current.clear();
+    mutationPathsRef.current.clear();
+    pendingChangedDocumentsRef.current.clear();
+    restoredRecoveryPathsRef.current.clear();
+    dirtyPathsRef.current = {};
+    liveDocumentsRef.current = {};
+    documentsRef.current = [];
+    setDirtyPaths({});
+    setLiveDocuments({});
+    setWriteConflict(null);
+    setBacklinksIndex({});
+  }, [renderedRoot]);
 
   useEffect(() => {
     const resumePath =
@@ -268,6 +280,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const documents = useMemo(
     () => {
+      if (!usesCurrentRoot) return snapshot.rootPath === renderedRoot ? snapshot.documents : [];
       const snapshotPaths = new Set(snapshot.documents.map((document) => document.path));
       const renamedLiveDocuments = Object.values(liveDocuments).filter(
         (document) => !snapshotPaths.has(document.path),
@@ -281,7 +294,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         backlinksIndex,
       );
     },
-    [backlinksIndex, liveDocuments, snapshot.documents],
+    [backlinksIndex, liveDocuments, renderedRoot, snapshot.documents, snapshot.rootPath, usesCurrentRoot],
   );
   useEffect(() => {
     documentsRef.current = documents;
@@ -374,6 +387,19 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     };
   }, [setErrorMessage]);
 
+  const dropCleanLiveDocument = useCallback((path: string) => {
+    if (dirtyPathsRef.current[path]) return;
+    const timer = deriveTimerRef.current.get(path);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      deriveTimerRef.current.delete(path);
+    }
+    const next = { ...liveDocumentsRef.current };
+    delete next[path];
+    liveDocumentsRef.current = next;
+    startTransition(() => setLiveDocuments(next));
+  }, []);
+
   const adoptCleanDiskDocument = useCallback((document: NoteDocument) => {
     const { path, rawSource } = document;
     if (dirtyPathsRef.current[path]) return;
@@ -387,16 +413,8 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     // A rename can briefly project a document before the listing catches up.
     // Do not discard it just because an older snapshot still has the same path.
     if (!local || (!awaiting && local.rawSource !== rawSource)) return;
-    const timer = deriveTimerRef.current.get(path);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      deriveTimerRef.current.delete(path);
-    }
-    const next = { ...liveDocumentsRef.current };
-    delete next[path];
-    liveDocumentsRef.current = next;
-    startTransition(() => setLiveDocuments(next));
-  }, []);
+    dropCleanLiveDocument(path);
+  }, [dropCleanLiveDocument]);
 
   useEffect(() => {
     if (snapshot.rootPath !== client.rootPath || snapshot.generatedAt === new Date(0).toISOString()) return;
@@ -447,23 +465,6 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         existing.lastDiskContent !== null &&
         document.rawSource !== existing.lastDiskContent
       ) {
-        if (
-          isSelfWrittenContent(
-            selfWriteHistoryRef.current,
-            document.path,
-            document.rawSource,
-          )
-        ) {
-          saveBaselineRef.current.set(document.path, document.rawSource);
-          saveMetaRef.current.set(document.path, {
-            ...existing,
-            isMissing: false,
-            lastDiskContent: document.rawSource,
-            savedContent: document.rawSource,
-          });
-          return;
-        }
-
         const localDocument = liveDocumentsRef.current[document.path];
 
         setWriteConflict({
@@ -598,6 +599,19 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       rawSource: string,
       saveType: NotesSaveType,
     ): Promise<NotesPersistenceResult> => {
+      const scopeIsCurrent = () => vaultScopeRef.current === renderScope && client.rootPath === renderedRoot;
+      if (!usesCurrentRoot || !scopeIsCurrent()) return { status: "missing" };
+      const expectedRoot = client.rootScopedIo ? renderedRoot ?? undefined : undefined;
+      const scopedWriter = {
+        readFile: (target: string) => {
+          if (!scopeIsCurrent()) throw new Error("VAULT_ROOT_CHANGED");
+          return expectedRoot === undefined ? client.readFile(target) : client.readFile(target, expectedRoot);
+        },
+        writeFile: (target: string, source: string) => {
+          if (!scopeIsCurrent()) throw new Error("VAULT_ROOT_CHANGED");
+          return expectedRoot === undefined ? client.writeFile(target, source) : client.writeFile(target, source, expectedRoot);
+        },
+      };
       const saveClaim = claimSaveTarget(path);
       const meta = saveMetaRef.current.get(path);
 
@@ -612,6 +626,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       }
 
       const runWrite = async (): Promise<NotesPersistenceResult> => {
+        if (!scopeIsCurrent()) return { status: "missing" };
         const latestMeta = saveMetaRef.current.get(path) ?? meta;
         const baselineExpected = saveBaselineRef.current.has(path)
           ? (saveBaselineRef.current.get(path) ?? null)
@@ -622,47 +637,19 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
             await recordNotesHistoryVersion({
               path,
               rawSource: baselineExpected,
-              vaultRoot: client.rootPath,
+              vaultRoot: renderedRoot,
             }).catch(() => undefined);
           }
-          let result = await saveNoteToVault(client, {
+          const result = await saveNoteToVault(scopedWriter, {
             expectedRawSource: baselineExpected,
             path,
             rawSource,
             saveType,
           });
 
-          if (
-            result.status === "conflict" &&
-            isSelfWrittenContent(
-              selfWriteHistoryRef.current,
-              path,
-              result.currentRawSource,
-            )
-          ) {
-            const selfWrittenBaseline = result.currentRawSource;
+          if (!scopeIsCurrent()) return { status: "missing" };
 
-            saveBaselineRef.current.set(path, selfWrittenBaseline);
-            saveMetaRef.current.set(path, {
-              ...(latestMeta ?? {
-                isDivergent: false,
-                isMissing: false,
-                lastAutoSave: null,
-                savedContent: selfWrittenBaseline,
-              }),
-              isDivergent: false,
-              isMissing: false,
-              lastDiskContent: selfWrittenBaseline,
-              savedContent: selfWrittenBaseline,
-            });
-
-            result = await saveNoteToVault(client, {
-              expectedRawSource: selfWrittenBaseline,
-              path,
-              rawSource,
-              saveType,
-            });
-          }
+          if (!scopeIsCurrent()) return { status: "missing" };
 
           if (result.status === "conflict") {
             if (saveType === "auto") {
@@ -703,18 +690,12 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           await recordNotesHistoryVersion({
             path,
             rawSource: result.normalizedSource,
-            vaultRoot: client.rootPath,
+            vaultRoot: renderedRoot,
           }).catch(() => undefined);
-          rememberSelfWrittenContent(
-            selfWriteHistoryRef.current,
-            path,
-            result.normalizedSource,
-          );
-
           // If a newer save or a rename has occurred for this document path,
           // the write landed on disk safely, but we must not overwrite the
           // document's active identity or revive superseded in-memory state (F3).
-          if (!isCurrentSaveTarget(saveClaim)) {
+          if (!scopeIsCurrent() || !isCurrentSaveTarget(saveClaim)) {
             return {
               persistedSource: result.normalizedSource,
               status: "saved",
@@ -738,9 +719,9 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           const hasNewerSource = () => dirtyPathsRef.current[path] === true &&
             (liveDocumentsRef.current[path]?.rawSource ?? rawSource) !== rawSource;
           if (!hasNewerSource()) {
-            await clearNotesRecoveryDraft(path, client.rootPath, rawSource).catch(() => undefined);
+            await clearNotesRecoveryDraft(path, renderedRoot, rawSource).catch(() => undefined);
           }
-          if (!isCurrentSaveTarget(saveClaim)) {
+          if (!scopeIsCurrent() || !isCurrentSaveTarget(saveClaim)) {
             return { persistedSource: result.normalizedSource, status: "saved" };
           }
           const hasNewerLocalSource = hasNewerSource();
@@ -760,10 +741,16 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
             // An external editor can restore the pre-save bytes before this
             // reread. In that case no new React snapshot may be necessary, but
             // the returned disk projection still supersedes the clean overlay.
-            if (!awaiting || awaitingSavedSnapshotRef.current.get(path) !== awaiting ||
+            if (!scopeIsCurrent() || !awaiting || awaitingSavedSnapshotRef.current.get(path) !== awaiting ||
                 !isCurrentSaveTarget(saveClaim) || !observed || observed.rootPath !== client.rootPath) return;
             const disk = findDocumentByPath(observed.documents, path);
             if (disk) adoptCleanDiskDocument(disk);
+            else if (!dirtyPathsRef.current[path] && !observed.entries.some((entry) => entry.path === path)) {
+              awaitingSavedSnapshotRef.current.delete(path);
+              saveBaselineRef.current.delete(path);
+              saveMetaRef.current.delete(path);
+              dropCleanLiveDocument(path);
+            }
           }).catch(() => {});
 
 
@@ -776,6 +763,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
             error instanceof Error
               ? error.message
               : NOTES_UI_COPY.errors.saveNote;
+          if (!scopeIsCurrent()) return { status: "missing" };
           if (saveType === "manual") {
             setErrorMessage(message);
           }
@@ -800,7 +788,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         }
       }
     },
-    [adoptCleanDiskDocument, client, refreshSnapshot, setErrorMessage],
+    [adoptCleanDiskDocument, client, dropCleanLiveDocument, refreshSnapshot, renderedRoot, renderScope, setErrorMessage, usesCurrentRoot],
   );
 
   const clearPendingDerivation = useCallback((path: string) => {
@@ -919,6 +907,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
 
   const handleDocumentChange = useCallback(
     (path: string, rawSource: string) => {
+      if (!usesCurrentRoot || client.rootPath !== renderedRoot || vaultScopeRef.current !== renderScope) return;
       const currentDocument = findDocumentByPath(documents, path);
       const snapshotDocument = findDocumentByPath(snapshot.documents, path);
 
@@ -970,7 +959,10 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       scheduleLiveDocumentDerivation(path, currentDocument, rawSource);
     },
     [
-      client.rootPath,
+      client,
+      renderedRoot,
+      renderScope,
+      usesCurrentRoot,
       documents,
       scheduleLiveDocumentDerivation,
       scheduleRecoveryCapture,
@@ -1157,6 +1149,8 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const runDocumentMutation = useCallback(async (
     paths: string[], run: () => Promise<boolean>,
   ): Promise<boolean> => {
+    const scopeIsCurrent = () => vaultScopeRef.current === renderScope && client.rootPath === renderedRoot;
+    if (!usesCurrentRoot || !scopeIsCurrent()) return false;
     const targets = [...new Set(paths)];
     if (targets.some((path) => mutationPathsRef.current.has(path))) return false;
     targets.forEach((path) => mutationPathsRef.current.add(path));
@@ -1164,6 +1158,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       for (const path of targets) {
         const pending = saveChainRef.current.get(path);
         if (pending && (await pending).status !== "saved") return false;
+        if (!scopeIsCurrent()) return false;
         if (!dirtyPathsRef.current[path]) continue;
         const document = liveDocumentsRef.current[path];
         if (!document || (await saveDocumentNow(path, document.rawSource, "manual")).status !== "saved") return false;
@@ -1172,12 +1167,14 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           return false;
         }
       }
-      return await run();
+      return scopeIsCurrent() ? await run() : false;
     } finally {
-      targets.forEach((path) => mutationPathsRef.current.delete(path));
-      setDirtyPaths((current) => ({ ...current }));
+      if (scopeIsCurrent()) {
+        targets.forEach((path) => mutationPathsRef.current.delete(path));
+        setDirtyPaths((current) => ({ ...current }));
+      }
     }
-  }, [saveDocumentNow, setErrorMessage]);
+  }, [client, renderedRoot, renderScope, saveDocumentNow, setErrorMessage, usesCurrentRoot]);
 
   const reconcileDocumentRename = useCallback(async (input: {
     path: string; nextPath: string; nextTitle?: string;
@@ -1214,7 +1211,6 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       saveBaselineRef.current.set(write.path, baseline);
       saveMetaRef.current.set(write.path, { isDivergent: false, isMissing: false,
         lastAutoSave: currentMeta?.lastAutoSave ?? null, lastDiskContent: baseline, savedContent: baseline });
-      rememberSelfWrittenContent(selfWriteHistoryRef.current, write.path, baseline);
       if (write.rawSource !== baseline) {
         nextDirty[write.path] = true;
         // Capture the new identity before removing the old recovery entry.
@@ -1224,6 +1220,9 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           if (oldPath !== write.path) return clearNotesRecoveryDraft(oldPath, client.rootPath, oldRawSource);
         }));
       } else {
+        awaitingSavedSnapshotRef.current.set(write.path, {
+          previousSource: input.documents.find((doc) => doc.path === write.path)?.rawSource ?? null,
+        });
         recoveryUpdates.push(clearNotesRecoveryDraft(oldPath, client.rootPath, oldRawSource));
         if (oldPath !== write.path) recoveryUpdates.push(clearNotesRecoveryDraft(write.path, client.rootPath, write.rawSource));
       }

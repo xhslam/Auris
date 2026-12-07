@@ -1,6 +1,6 @@
 /**
- * @deprecated Import React Query hooks from
- * @/features/wordbook/use-wordbook-query instead.
+ * @deprecated Retained as a browser-safe compatibility shim. The React Query
+ * hooks this file used to defer to have been removed.
  *
  * This compatibility file intentionally stays browser-safe because it is used
  * by client components that should not pull server-side query dependencies into

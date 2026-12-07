@@ -696,6 +696,29 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
   });
 
+  it("saves a legacy note body without renaming it or rewriting its incoming link", async () => {
+    const path = "notes/archive-id.md";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+      [path, "# Display Name\n\nOriginal body.\n"],
+      ["notes/related.md", "# Related\n\n[[archive-id]]\n"],
+    ]);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId={path} />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+
+    const view = (screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement).__notesRichEditorView;
+    if (!view) throw new Error("Expected the notes editor to be ready.");
+    await act(async () => {
+      view.dispatch(view.state.tr.insertText(" Edited.", view.state.doc.content.size - 1));
+    });
+    await runPendingTimers(6);
+
+    expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(path, expect.stringContaining("Original body. Edited."));
+    expect(desktopBridge.vault.renameFile).not.toHaveBeenCalled();
+    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalledWith("notes/related.md", expect.anything());
+    expect(screen.getByText(path)).toBeInTheDocument();
+  });
+
   it("renames an existing note's file when its title is edited", async () => {
     const desktopBridge = createDesktopBridgeWithDelayedRefresh();
     getDesktopBridgeMock.mockReturnValue(desktopBridge);

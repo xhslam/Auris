@@ -89,6 +89,33 @@ describe("Vault changes", () => {
     }), { numRuns: 80 });
   });
 
+  it("does not turn two path refreshes and a queued warm search into a full listing", async () => {
+    const { client, files } = fixture();
+    const store = createVaultStore(client);
+    await store.refresh({ loadAll: true });
+    store.resetDebugStats();
+    const stat = client.statEntry!;
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    vi.mocked(stat).mockImplementationOnce(async (path) => {
+      entered();
+      await blocked;
+      return { kind: "file", mtime, name: path, path, size: files.get(path)!.length };
+    });
+    files.set("one.md", "# One\nChanged");
+    files.set("two.md", "# Two\nChanged");
+    const first = store.refresh({ changedPaths: ["one.md"] });
+    await began;
+    const watcher = store.refresh({ changedPaths: ["two.md"] });
+    const search = store.loadDocuments(names);
+    release();
+    await Promise.all([first, watcher, search]);
+    expect(store.getDebugStats()).toMatchObject({ listEntriesCalls: 0, readFileCalls: 2 });
+    expect(store.getSnapshot().documents.filter(doc => doc.rawSource.includes("Changed"))).toHaveLength(2);
+  });
+
   it("does not swallow an immediate same-size, same-mtime external edit", async () => {
     const { client, files } = fixture();
     const store = createVaultStore(client);

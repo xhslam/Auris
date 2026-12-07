@@ -54,17 +54,18 @@ export type VaultListing = {
 export type VaultChange = { paths: readonly string[]; full: boolean };
 
 export type VaultClient = {
+  rootScopedIo?: true;
   statEntry?: (path: string) => Promise<VaultEntry | null>;
   copyEntry?: (fromPath: string, toPath: string) => Promise<void>;
   createDirectory: (path: string) => Promise<void>;
   deleteEntry: (path: string) => Promise<void>;
-  listEntries: () => Promise<VaultEntry[]>;
-  moveEntry: (fromPath: string, toPath: string) => Promise<void>;
-  readFile: (path: string) => Promise<string | null>;
-  renameEntry: (fromPath: string, toPath: string) => Promise<void>;
+  listEntries: (expectedRoot?: string) => Promise<VaultEntry[]>;
+  moveEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+  readFile: (path: string, expectedRoot?: string) => Promise<string | null>;
+  renameEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   restoreLastDeletedEntry?: () => Promise<string | null>;
   revealEntry?: (path: string) => Promise<void>;
   rootPath: string | null;
   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
-  writeFile: (path: string, content: string) => Promise<void>;
+  writeFile: (path: string, content: string, expectedRoot?: string) => Promise<void>;
 };

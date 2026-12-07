@@ -806,25 +806,25 @@ export type DesktopBridge = {
     copyFile?: (fromPath: string, toPath: string) => Promise<void>;
     createDirectory?: (relativePath: string) => Promise<void>;
     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
-    listFiles: () => Promise<DesktopVaultFileRecord[]>;
+    listFiles: (expectedRoot?: string) => Promise<DesktopVaultFileRecord[]>;
     statFile?: (relativePath: string, expectedRoot: string) => Promise<DesktopVaultFileRecord | null>;
     // 已知（用户此前授权过）的 vault 根。Workspace Rail 的数据源。
     listRoots?: () => Promise<DesktopVaultRoot[]>;
-    moveFile?: (fromPath: string, toPath: string) => Promise<void>;
+    moveFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
     onDidChange: (listener: (change?: VaultChange) => void) => () => void;
     // 仅可操作已授权的根；移除只取消 Auris 对该根的记忆，不删除磁盘内容。
     removeRoot?: (rootPath: string) => Promise<DesktopVaultRoot[]>;
     pickDirectory: () => Promise<DesktopVaultDirectoryInfo>;
     pickFile?: () => Promise<DesktopVaultFileSelection>;
-    readFile: (relativePath: string) => Promise<string | null>;
-    renameFile?: (fromPath: string, toPath: string) => Promise<void>;
+    readFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
+    renameFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
     removeFile: (relativePath: string) => Promise<void>;
     restoreLastDeleted?: () => Promise<string | null>;
     revealFile?: (relativePath: string) => Promise<void>;
     revealPluginsDirectory: () => Promise<void>;
     // 将整个已授权 Vault 根移入系统回收站，同时取消授权并切换离开活动根。
     trashRoot?: (rootPath: string) => Promise<DesktopVaultRoot[]>;
-    saveFile: (relativePath: string, content: string | Uint8Array) => Promise<void>;
+    saveFile: (relativePath: string, content: string | Uint8Array, expectedRoot?: string) => Promise<void>;
     // 在已授权的根之间切换，不弹对话框。主进程只接受 listRoots 里的路径——
     // 任意路径会把笔记读写接口变成任意文件读取。新根必须走 pickDirectory。
     setRoot?: (rootPath: string) => Promise<DesktopVaultDirectoryInfo>;

@@ -21,6 +21,20 @@ if (process.versions.electron) {
       return original.call(this, file, ...args);
     };
   }
+  // Failure evidence for this synthetic Vault only; do not alter or suppress
+  // watcher behavior. Keep only recent event names, never note contents.
+  const events = globalThis.aurisVaultWatchEvents = [];
+  const originalWatch = fs.watch;
+  fs.watch = function(file, ...args) {
+    const watcher = originalWatch.call(this, file, ...args);
+    if (typeof file === "string" && path.resolve(file) === path.resolve(vault)) {
+      watcher.on("change", (event, name) => {
+        events.push({ event, path: name == null ? null : String(name) });
+        if (events.length > 64) events.shift();
+      });
+    }
+    return watcher;
+  };
   require("../../electron/main.cjs");
 } else {
   main().catch(error => { console.error(error); process.exitCode = 1; });
@@ -44,8 +58,9 @@ async function main() {
   const beforeRename = path.join(vault, "aab-before-rename.md");
   const afterRename = path.join(vault, "aac-after-rename.md");
   const common = "vaultsmokeallentries";
-  await fsp.writeFile(fixture, `# Vault save smoke\n\n${common} editor-line\n`);
-  await fsp.writeFile(beforeRename, `# Rename smoke\n\n${common}\n`);
+  await fsp.writeFile(fixture, `# Aaa Vault Save\n\n${common} editor-line\n`);
+  // A legacy filename which intentionally differs from its display title.
+  await fsp.writeFile(beforeRename, `# Rename smoke\n\n${common} legacy-body\n`);
   const corpus = path.join(vault, "fixtures");
   await fsp.mkdir(corpus);
   for (let dir = 0; dir < 20; dir++) await fsp.mkdir(path.join(corpus, "fixture-" + dir));
@@ -99,19 +114,25 @@ async function main() {
     const zero = () => app.evaluate(() => {
       for (const method of Object.keys(globalThis.aurisVaultSmoke)) globalThis.aurisVaultSmoke[method] = 0;
     });
-    await editor.locator("p").last().click();
-    await editor.press("End");
-    await zero();
-    const started = performance.now();
-    await page.keyboard.insertText(" " + saveMarker);
-    await page.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
-    await expect.poll(() => fsp.readFile(fixture, "utf8"), { timeout: 20_000 }).toContain(saveMarker);
-    evidence.saveToDiskMs = Math.round(performance.now() - started);
-    // Observe work after the debounced OS watcher echo, not just the file write.
-    await new Promise(resolve => setTimeout(resolve, 1_500));
-    evidence.saveCounts = await counts();
-    assert.equal(evidence.saveCounts.readdir, 0, "ordinary save must not enumerate the Vault");
-    assert.ok(evidence.saveCounts.stat < 50, JSON.stringify(evidence.saveCounts));
+    async function measureBodySave(file, marker, countsKey) {
+      await editor.locator("p").last().click();
+      await editor.press("End");
+      await zero();
+      const started = performance.now();
+      await page.keyboard.insertText(" " + marker);
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+      await expect.poll(() => fsp.readFile(file, "utf8"), { timeout: 20_000 }).toContain(marker);
+      const elapsed = Math.round(performance.now() - started);
+      // Include the debounced title sync and the OS watcher echo.
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      const io = evidence[countsKey] = await counts();
+      assert.equal(io.readdir, 0, "ordinary save must not enumerate the Vault");
+      assert.ok(io.stat < 50, JSON.stringify(io));
+      assert.ok(io.readFile < 50, JSON.stringify(io));
+      assert.ok((await fsp.readFile(file, "utf8")).includes(marker), "save must preserve the original path");
+      return elapsed;
+    }
+    evidence.saveToDiskMs = await measureBodySave(fixture, saveMarker, "saveCounts");
     evidence.checks.push("UI save persisted and did not trigger a full Vault listing");
 
     const current = await fsp.readFile(fixture, "utf8");
@@ -144,7 +165,19 @@ async function main() {
 
     if (await searchBox.isVisible()) await searchBox.fill("");
     await expect(fixtureButton).toHaveAttribute("data-active", "true");
-    await expect(tree.getByRole("button", { name: path.basename(beforeRename) })).toBeVisible();
+    const legacyButton = tree.getByRole("button", { name: path.basename(beforeRename), exact: true });
+    await expect(legacyButton).toBeVisible();
+    await legacyButton.click();
+    await expect(legacyButton).toHaveAttribute("data-active", "true");
+    await expect(editor).toContainText("legacy-body");
+    evidence.legacySaveToDiskMs = await measureBodySave(beforeRename, "body-only-save", "legacySaveCounts");
+    await expect(legacyButton).toHaveAttribute("data-active", "true");
+    assert.equal(fs.existsSync(path.join(vault, "rename-smoke.md")), false);
+    evidence.checks.push("Body-only edit kept the legacy filename and avoided full Vault I/O");
+    // Re-select the original note so this remains a test of an external rename
+    // of an inactive file, independent from the new body-only edit scenario.
+    await fixtureButton.click();
+    await expect(fixtureButton).toHaveAttribute("data-active", "true");
     await fsp.rename(beforeRename, afterRename);
     await expect(tree.getByRole("button", { name: path.basename(afterRename) })).toBeVisible({ timeout: 25_000 });
     await expect(tree.getByRole("button", { name: path.basename(beforeRename) })).toHaveCount(0);
@@ -153,6 +186,7 @@ async function main() {
   } catch (error) {
     evidence.status = "failed";
     evidence.error = error.stack;
+    if (app) evidence.watcherEvents = await app.evaluate(() => globalThis.aurisVaultWatchEvents).catch(() => []);
     if (page && !page.isClosed()) await page.screenshot({ path: path.join(out, "failed.png") }).catch(() => {});
     throw error;
   } finally {
