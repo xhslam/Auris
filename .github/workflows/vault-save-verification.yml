@@ -5,6 +5,12 @@ on:
     paths:
       - '.github/workflows/vault-save-verification.yml'
       - 'tests/electron/notes-vault-save-smoke.cjs'
+      - 'electron/vault/**'
+      - 'electron/main.cjs'
+      - 'electron/preload.cjs'
+      - 'src/features/notes/**'
+      - 'src/platform/desktop/vault-*.ts'
+      - 'tests/unit/notes/vault*.test.ts'
   workflow_dispatch:
 permissions:
   contents: read
