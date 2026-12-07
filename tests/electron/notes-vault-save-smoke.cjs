@@ -73,10 +73,18 @@ async function main() {
       try { return (await fetch(base + "/notes")).status; } catch { return 0; }
     }, { timeout: 180_000 }).toBe(200);
     const flags = process.platform === "linux" ? ["--no-sandbox"] : [];
-    app = await _electron.launch({ args: [...flags, __filename, "--dev", fixture], env, timeout: 90_000 });
-    await expect.poll(() => app.windows().some(p => /\/notes(?:[/?#]|$)/.test(p.url())), { timeout: 90_000 }).toBe(true);
-    page = app.windows().find(p => /\/notes(?:[/?#]|$)/.test(p.url()));
+    // Passing a Markdown filename as an Electron argument opens a separate
+    // standalone-document session, even when the Vault sidebar is visible.
+    app = await _electron.launch({ args: [...flags, __filename, "--dev"], env, timeout: 90_000 });
+    page = await app.firstWindow({ timeout: 90_000 });
     page.setDefaultTimeout(30_000);
+    await page.goto(base + "/notes");
+    const tree = page.getByRole("tree").first();
+    const fixtureButton = tree.getByRole("button", { name: path.basename(fixture), exact: true });
+    await expect(fixtureButton).toBeVisible({ timeout: 90_000 });
+    await fixtureButton.click();
+    await expect(fixtureButton).toHaveAttribute("data-active", "true");
+    evidence.checks.push("Opened the note from the Vault file tree, not as a standalone document");
     const editor = page.locator(".ProseMirror");
     await expect(editor).toContainText("editor-line", { timeout: 60_000 });
     const searchBox = page.getByPlaceholder(/搜索当前笔记库|search.*vault/i);
@@ -134,8 +142,8 @@ async function main() {
     }, { timeout: 20_000 }).toBe(true);
     evidence.checks.push("Saving again uses the refreshed external content as the write baseline");
 
-    await searchBox.fill("");
-    const tree = page.getByRole("tree").first();
+    if (await searchBox.isVisible()) await searchBox.fill("");
+    await expect(fixtureButton).toHaveAttribute("data-active", "true");
     await expect(tree.getByRole("button", { name: path.basename(beforeRename) })).toBeVisible();
     await fsp.rename(beforeRename, afterRename);
     await expect(tree.getByRole("button", { name: path.basename(afterRename) })).toBeVisible({ timeout: 25_000 });
