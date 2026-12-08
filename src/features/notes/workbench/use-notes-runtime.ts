@@ -353,22 +353,30 @@ export function useNotesRuntime() {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const pendingPaths = new Set<string>();
     let fullRefresh = false;
+    let directoryMetadataChanged = false;
 
     const unsubscribe = vaultStore.subscribeToExternalChanges((change) => {
       if (!change || change.full) fullRefresh = true;
+      directoryMetadataChanged ||= change?.directoryMetadataChanged === true;
       change?.paths.forEach((path) => pendingPaths.add(path));
       if (debounceTimer) return;
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
         const paths = [...pendingPaths];
         const full = fullRefresh;
+        const metadataChanged = directoryMetadataChanged;
         pendingPaths.clear();
         fullRefresh = false;
+        directoryMetadataChanged = false;
+        if (metadataChanged && !full && !paths.length) {
+          bumpNotesMediaReloadKey();
+          return;
+        }
         const result = await refreshSnapshot({
           ...(full ? { eagerPaths: paths, forceReload: !!client.statEntry } : { changedPaths: paths }),
           showLoading: false,
         });
-        if (result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
+        if (metadataChanged || result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
       }, 75);
     });
 

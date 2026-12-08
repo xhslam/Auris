@@ -51,7 +51,13 @@ export type VaultListing = {
   generation: number;
 };
 
-export type VaultChange = { paths: readonly string[]; full: boolean };
+export type VaultChange = {
+  paths: readonly string[];
+  full: boolean;
+  // A real Win32 directory's own attributes changed; still notify media and
+  // other subscribers, but this alone isn't evidence of changed note entries.
+  directoryMetadataChanged?: true;
+};
 
 export type VaultClient = {
   rootScopedIo?: true;

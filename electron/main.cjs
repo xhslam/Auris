@@ -175,6 +175,7 @@ const {
   rememberVaultRoot: rememberKnownVaultRoot,
 } = require("./vault/vault-roots.cjs");
 const { walkVaultFiles } = require("./vault/vault-file-walker.cjs");
+const { createVaultWatchClassifier } = require("./vault/vault-watch-event.cjs");
 const { createAppUpdater } = require("./updates/app-updater.cjs");
 const {
   RepositorySyncError,
@@ -1721,9 +1722,10 @@ function emitVaultChanged(change) {
   mainWindow.webContents.send("shadowing:vault:changed", change);
 }
 
-function scheduleVaultChanged(relativePath) {
-  pendingVaultChange ??= { paths: new Set(), full: false };
-  if (relativePath) pendingVaultChange.paths.add(relativePath);
+function scheduleVaultChanged(relativePath, directoryMetadataOnly = false) {
+  pendingVaultChange ??= { paths: new Set(), full: false, directoryMetadataChanged: false };
+  if (directoryMetadataOnly) pendingVaultChange.directoryMetadataChanged = true;
+  else if (relativePath) pendingVaultChange.paths.add(relativePath);
   else pendingVaultChange.full = true;
 
   if (pendingVaultChangeSignal) return; // Bound delivery latency during continuous edits.
@@ -1732,7 +1734,11 @@ function scheduleVaultChanged(relativePath) {
     pendingVaultChangeSignal = null;
     const change = pendingVaultChange;
     pendingVaultChange = null;
-    emitVaultChanged({ paths: [...change.paths], full: change.full });
+    emitVaultChanged({
+      paths: [...change.paths],
+      full: change.full,
+      ...(change.directoryMetadataChanged ? { directoryMetadataChanged: true } : {}),
+    });
   }, 120);
 }
 
@@ -2051,17 +2057,18 @@ async function refreshVaultWatcher() {
   }
 
   try {
+    const classify = createVaultWatchClassifier({ vaultRoot: vaultPath, temporaryPaths: vaultWriteTemps });
     const watcher = fsSync.watch(
       vaultPath,
       { recursive: process.platform !== "linux" },
-      (_eventType, filename) => {
-        if (vaultWatcher !== watcher) return;
-        if (!filename) {
-          scheduleVaultChanged();
-          return;
-        }
-        if (vaultWriteTemps.has(path.resolve(vaultPath, filename))) return;
-        scheduleVaultChanged(filename.replace(/\\/g, "/"));
+      (eventType, filename) => {
+        void classify(eventType, filename).then((change) => {
+          if (vaultWatcher !== watcher || change.kind === "ignore") return;
+          scheduleVaultChanged(change.kind === "path" ? change.path : undefined,
+            change.kind === "directory-metadata");
+        }, () => {
+          if (vaultWatcher === watcher) scheduleVaultChanged();
+        });
       },
     );
     vaultWatcher = watcher;

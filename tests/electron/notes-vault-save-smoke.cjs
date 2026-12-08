@@ -8,8 +8,9 @@ const path = require("node:path");
 if (process.versions.electron) {
   const vault = process.env.AURIS_VAULT_SMOKE_DIR;
   if (!vault || process.env.AURIS_PACKAGED_SMOKE !== "1") throw new Error("Missing isolated smoke profile.");
-  const counts = globalThis.aurisVaultSmoke = { readdir: 0, stat: 0, readFile: 0 };
+  const counts = globalThis.aurisVaultSmoke = { readdir: 0, stat: 0, lstat: 0, realpath: 0, readFile: 0 };
   const initialBody = Promise.withResolvers();
+  globalThis.aurisVaultBlockedInitialReads = 0;
   globalThis.aurisVaultReleaseInitialBody = initialBody.resolve;
   for (const method of Object.keys(counts)) {
     const original = fsp[method];
@@ -21,6 +22,7 @@ if (process.versions.electron) {
           // Simulate a slow first note on a synced Vault. Its body must not
           // gate the complete file tree. No real files are held or modified.
           if (method === "readFile" && relative === "aaa-vault-save.md") {
+            globalThis.aurisVaultBlockedInitialReads++;
             return initialBody.promise.then(() => original.call(this, file, ...args));
           }
         }
@@ -118,6 +120,7 @@ async function main() {
       for (const method of Object.keys(globalThis.aurisVaultSmoke)) globalThis.aurisVaultSmoke[method] = 0;
     });
     await zero();
+    const metadataProbes = io => io.stat + io.lstat + io.realpath;
     const coldStarted = performance.now();
     await page.goto(base + "/notes");
     const tree = page.getByRole("tree").first();
@@ -131,19 +134,25 @@ async function main() {
       watcherEvents: await app.evaluate(() => globalThis.aurisVaultWatchEvents),
     };
     assert.ok(coldCounts.readdir > 0, "cold open did not enumerate the generated Vault");
-    assert.ok(coldCounts.stat < 100, "cold open must not stat 10,000 files: " + JSON.stringify(coldCounts));
+    assert.ok(metadataProbes(coldCounts) < 100, "cold open must not stat 10,000 files: " + JSON.stringify(coldCounts));
     assert.ok(coldCounts.readFile < 20, "cold open must not read the whole Vault: " + JSON.stringify(coldCounts));
     evidence.checks.push("Cold file tree appeared before the blocked first note and without per-file stats");
     const editor = page.locator(".ProseMirror");
     const otherButton = tree.getByRole("button", { name: path.basename(beforeRename), exact: true });
     await fixtureButton.click();
     await expect(fixtureButton).toHaveAttribute("data-active", "true");
+    await expect.poll(() => app.evaluate(() => globalThis.aurisVaultBlockedInitialReads)).toBeGreaterThan(0);
     const interactiveStarted = performance.now();
     await otherButton.click();
     await expect(editor).toContainText("legacy-body", { timeout: 15_000 });
     await expect(otherButton).toHaveAttribute("data-active", "true");
     await expect(editor).toHaveAttribute("contenteditable", "true");
     evidence.coldOpen.secondaryNoteUsableMs = Math.round(performance.now() - interactiveStarted);
+    // Retain the cold budget through the first editable note, not just the
+    // tree paint: native watcher events may be delivered after that paint.
+    const interactiveCounts = evidence.coldOpen.throughSecondaryNote = await counts();
+    assert.ok(metadataProbes(interactiveCounts) < 100, "cold interaction exceeded the stat budget: " + JSON.stringify(interactiveCounts));
+    assert.ok(interactiveCounts.readFile < 20, "cold interaction exceeded the read budget: " + JSON.stringify(interactiveCounts));
     evidence.checks.push("A different note opened and became editable while the first disk read was still blocked");
     await app.evaluate(() => globalThis.aurisVaultReleaseInitialBody());
     await fixtureButton.click();
@@ -171,7 +180,7 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 1_500));
       const io = evidence[countsKey] = await counts();
       assert.equal(io.readdir, 0, "ordinary save must not enumerate the Vault");
-      assert.ok(io.stat < 50, JSON.stringify(io));
+      assert.ok(metadataProbes(io) < 50, JSON.stringify(io));
       assert.ok(io.readFile < 50, JSON.stringify(io));
       assert.ok((await fsp.readFile(file, "utf8")).includes(marker), "save must preserve the original path");
       return elapsed;

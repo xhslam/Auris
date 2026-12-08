@@ -17,3 +17,7 @@
 在同一个 Node v24.22.3 环境，用相同的 VaultStore 入口、10,000 条合成记录、首篇正文固定延迟 1,500 ms、比较打开另一篇后的正文可用时间。五次旧版为 1,515.92 / 1,514.91 / 1,513.03 / 1,510.39 / 1,511.48 ms，新版为 13.08 / 8.79 / 23.05 / 4.24 / 4.16 ms。中位数 1,513.03 → 8.79 ms，约 172×，只代表该受控等待场景。复现时把 `tests/unit/notes/cold-edit-local-bench.test.ts` 放进两份工作树，分别设置 `AURIS_COLD_BENCH_RESULT=/tmp/result.json` 并用 `npm test -- tests/unit/notes/cold-edit-local-bench.test.ts` 运行（各用不同输出路径）。
 
 macOS 旧开发版烟测在文件树出现前还观察到 20,001 次 stat；首页的每日回顾会和笔记页同时启动，旧版计数为排除空日记而要求完整 Vault 列举，开发版 effect 可能重复。现在计数只发现获准根的日记目录直接子项，随后只查询有效日期候选大小。候选原生烟测使用构建产物，避免开发热重载把不同启动混在一起；它不能与旧开发版墙钟直接比倍数。
+
+首次生产渲染器验收中，[macOS 的 Electron 检查](https://github.com/xhslam/Auris/actions/runs/47957915819/job/147112497269) 通过：笔记树出现前 23 次目录枚举、1 次文件属性查询、1 次正文读取，首篇悬停时点击另一篇到可编辑为 233 ms。[同提交 Windows 检查](https://github.com/xhslam/Auris/actions/runs/47957915819/job/147112496908) 失败：树出现前 36 次目录枚举、5,377 次文件属性查询、1 次正文读取；捕获的原生事件都是现存目录的 `change`。Windows [libuv 的事件映射](https://github.com/libuv/libuv/blob/v1.x/src/win/fs-event.c#L606-L615) 把新增、移除、重命名归为 `rename`，把命名对象修改归为 `change`。不把失败的 Windows 数据当成优化倍率；新版验收也检查从冷打开到第二篇可编辑期间的 I/O 预算。
+
+后续补丁保留 Windows 原生 `rename`、真实文件变更以及无名/未知事件的原有处理，仅对授权根内确认仍是真实目录的命名 `change` 保留媒体刷新、跳过笔记重扫。目录探测失败/超时保守走原路径；合并事件中只要有文件路径或全量信号仍必须处理。

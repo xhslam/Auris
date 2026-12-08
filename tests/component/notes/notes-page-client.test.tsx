@@ -6,6 +6,7 @@ import {
   createNotesFolderNavigateEvent,
 } from "@/components/notes-v2/notes-navigation";
 import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
+import { getNotesMediaReloadKey } from "@/features/notes/editor/notes-media-reload";
 import { clearAllPendingNoteSaves } from "@/features/notes/workbench/notes-pending-saves";
 import type { DesktopBridge } from "@/platform/desktop/desktop-bridge";
 import type { EditorView as ProseMirrorEditorView } from "prosemirror-view";
@@ -403,6 +404,51 @@ describe("NotesPageClient", () => {
       await vi.runAllTimersAsync();
     });
     expect(desktopBridge.vault.listFiles).toHaveBeenLastCalledWith(vaultPath);
+  });
+
+  it("invalidates media without scanning on directory metadata and still honors mixed file events", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh();
+    desktopBridge.vault.statFile = vi.fn(async (path, root) => ({
+      absolutePath: `${root}/${path}`,
+      fileName: path.split("/").at(-1) ?? path,
+      relativePath: path,
+      mtime: "2026-12-08T00:00:00.000Z",
+      size: 100,
+    }));
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+    const watcher = vi.mocked(desktopBridge.vault.onDidChange).mock.calls.at(-1)?.[0];
+    if (!watcher) throw new Error("Expected the Vault to subscribe to its watcher.");
+    vi.mocked(desktopBridge.vault.listFiles).mockClear();
+    vi.mocked(desktopBridge.vault.statFile).mockClear();
+    vi.mocked(desktopBridge.vault.readFile).mockClear();
+    const initialKey = getNotesMediaReloadKey();
+
+    await act(async () => {
+      watcher({ paths: [], full: false, directoryMetadataChanged: true });
+      await vi.runAllTimersAsync();
+    });
+    expect(getNotesMediaReloadKey()).toBe(initialKey + 1);
+    expect(desktopBridge.vault.listFiles).not.toHaveBeenCalled();
+    expect(desktopBridge.vault.statFile).not.toHaveBeenCalled();
+    expect(desktopBridge.vault.readFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      watcher({ paths: [], full: false, directoryMetadataChanged: true });
+      watcher({ paths: ["notes/rhythm-drill.md"], full: false });
+      await vi.runAllTimersAsync();
+    });
+    expect(desktopBridge.vault.listFiles).not.toHaveBeenCalled();
+    expect(desktopBridge.vault.statFile).toHaveBeenCalledExactlyOnceWith("notes/rhythm-drill.md", "C:/vault");
+    expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith("notes/rhythm-drill.md", "C:/vault");
+    expect(getNotesMediaReloadKey()).toBe(initialKey + 2);
+
+    await act(async () => {
+      watcher({ paths: [], full: true, directoryMetadataChanged: true });
+      await vi.runAllTimersAsync();
+    });
+    expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith("C:/vault");
   });
 
   it("opens the file explorer directly and keeps it beside the editor", async () => {

@@ -42,6 +42,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node -e "require('node:fs').mkdirSync('vault-verify-evidence', { recursive:true })"
+      - name: Vault properties and regression checks
+        run: npm test -- tests/unit/notes/vault tests/unit/output-review/daily-journal-invariants.test.ts tests/component/notes/notes-page-client.test.tsx
       - name: 10,000-file disk benchmark
         run: npm test -- tests/unit/notes/large-vault-disk-benchmark.test.ts
       - name: Build production renderer without development reloads
