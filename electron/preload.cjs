@@ -637,7 +637,7 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
       invoke("shadowing:vault:copy-file", fromPath, toPath),
     createDirectory: (relativePath) => invoke("shadowing:vault:create-directory", relativePath),
     getDirectoryInfo: () => invoke("shadowing:vault:get-directory-info"),
-    listFiles: (expectedRoot) => invoke("shadowing:vault:list-files", expectedRoot),
+    listFiles: (expectedRoot, metadata) => invoke("shadowing:vault:list-files", expectedRoot, metadata),
     statFile: (relativePath, expectedRoot) => invoke("shadowing:vault:stat-file", relativePath, expectedRoot),
     moveFile: (fromPath, toPath, expectedRoot) => invoke("shadowing:vault:move-file", fromPath, toPath, expectedRoot),
     onDidChange: (listener) => {

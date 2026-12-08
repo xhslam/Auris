@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildBacklinksIndex } from "@/features/notes/documents/backlinks";
 import { createVaultStore } from "@/features/notes/vault/vault-store";
-import type { VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
+import type { VaultClient, VaultEntry, VaultListingMetadata, VaultSnapshot } from "@/features/notes/vault/vault-types";
 
 function createClient(onRead?: (path: string) => void): VaultClient {
   const files = new Map<string, string>([
@@ -66,6 +66,106 @@ function createClient(onRead?: (path: string) => void): VaultClient {
 }
 
 describe("vault-store", () => {
+  it("publishes a 10,000-file names-only tree before waiting for the first document", async () => {
+    const root = "C:/fixture-vault";
+    const mtime = "2026-12-08T00:00:00.000Z";
+    const firstPath = "aaa-start.md";
+    const laterPath = "fixtures/last.md";
+    const files = [firstPath, laterPath,
+      ...Array.from({ length: 9_998 }, (_, index) => `fixtures/notes/${index}.md`)];
+    const entry = (path: string, metadata: VaultListingMetadata = "complete"): VaultEntry => ({
+      kind: "file", path, name: path.split("/").at(-1)!,
+      mtime: metadata === "complete" ? mtime : null,
+      size: metadata === "complete" ? 8 : null,
+    });
+    const content = Promise.withResolvers<string>();
+    const listing = Promise.withResolvers<VaultSnapshot>();
+    const client: VaultClient = {
+      ...createClient(), rootPath: root, rootScopedIo: true,
+      listEntries: vi.fn(async (_root?: string, metadata?: VaultListingMetadata) =>
+        files.map((path) => entry(path, metadata))),
+      statEntry: vi.fn(async (path: string) => entry(path)),
+      readFile: vi.fn(async (path: string) => path === firstPath ? content.promise : "# Other"),
+    };
+    const store = createVaultStore(client);
+    const opening = store.refresh({ onInitialListing: listing.resolve });
+    const tree = await listing.promise;
+    expect(tree.entries).toHaveLength(10_000);
+    expect(tree.documents).toEqual([]);
+    expect(client.listEntries).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+    content.resolve("# Start");
+    expect((await opening).documents[0]).toMatchObject({ path: firstPath, mtime, rawSource: "# Start" });
+    expect(client.statEntry).toHaveBeenCalledExactlyOnceWith(firstPath, root);
+    expect(client.readFile).toHaveBeenCalledExactlyOnceWith(firstPath, root);
+
+    const opened = await store.loadDocuments([laterPath]);
+    expect(opened.documents.find((doc) => doc.path === laterPath)).toMatchObject({ mtime });
+    expect(client.statEntry).toHaveBeenLastCalledWith(laterPath, root);
+    expect(client.listEntries).toHaveBeenCalledTimes(1);
+
+    // Refresh still uses the full listing to detect renames/deletions and can
+    // reuse the metadata already looked up for both loaded notes.
+    await store.refresh();
+    expect(client.listEntries).toHaveBeenLastCalledWith(root);
+    expect(client.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("never enumerates a desktop Vault before a root is established", async () => {
+    const client: VaultClient = {
+      ...createClient(), rootPath: null, rootScopedIo: true,
+      listEntries: vi.fn(async () => []),
+      readFile: vi.fn(async () => "# Wrong Vault"),
+    };
+    const store = createVaultStore(client);
+    const result = await store.loadDocuments(["tab/from-prior-session.md"]);
+    expect(result.rootPath).toBeNull();
+    expect(result.entries).toHaveLength(0);
+    expect(client.listEntries).not.toHaveBeenCalled();
+    expect(client.readFile).not.toHaveBeenCalled();
+  });
+
+  it("cannot publish a delayed cold listing after switching Vault roots", async () => {
+    const oldRoot = "C:/old";
+    const nextRoot = "C:/next";
+    const oldRows = Promise.withResolvers<VaultEntry[]>();
+    const observeOld = vi.fn();
+    const makeEntry = (path: string): VaultEntry => ({ kind: "file", path, name: path, mtime: null, size: null });
+    const client: VaultClient = {
+      ...createClient(), rootPath: oldRoot, rootScopedIo: true,
+      listEntries: vi.fn(async (root) => root === oldRoot ? oldRows.promise : [makeEntry("next.md")]),
+      statEntry: vi.fn(async (path: string) => makeEntry(path)),
+      readFile: vi.fn(async (_path, root) => root === nextRoot ? "# Next" : "# Old"),
+    };
+    const store = createVaultStore(client);
+    const stale = store.refresh({ onInitialListing: observeOld });
+    const rejected = expect(stale).rejects.toThrow(/root changed/i);
+    client.rootPath = nextRoot;
+    const current = store.refresh();
+    oldRows.resolve([makeEntry("old.md")]);
+    await rejected;
+    expect(observeOld).not.toHaveBeenCalled();
+    expect(await current).toMatchObject({
+      entries: [makeEntry("next.md")],
+      documents: [{ path: "next.md", rawSource: "# Next" }],
+      rootPath: nextRoot,
+    });
+    expect(client.listEntries).toHaveBeenNthCalledWith(1, oldRoot, "names-only");
+    expect(client.listEntries).toHaveBeenNthCalledWith(2, nextRoot, "names-only");
+    expect(client.statEntry).toHaveBeenCalledExactlyOnceWith("next.md", nextRoot);
+    expect(client.readFile).toHaveBeenCalledExactlyOnceWith("next.md", nextRoot);
+  });
+
+  it("retains complete metadata for a forced initial refresh", async () => {
+    const root = "C:/fixture-vault";
+    const client: VaultClient = {
+      ...createClient(), rootPath: root, rootScopedIo: true,
+      listEntries: vi.fn(async () => []),
+      statEntry: vi.fn(async () => null),
+    };
+    await createVaultStore(client).refresh({ forceReload: true });
+    expect(client.listEntries).toHaveBeenCalledExactlyOnceWith(root);
+  });
+
   it("loads requested paths against a real listing even before the first refresh", async () => {
     const store = createVaultStore(createClient());
     const loaded = await store.loadDocuments(["notes/grammar.md"]);

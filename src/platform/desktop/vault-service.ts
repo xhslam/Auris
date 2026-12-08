@@ -1,4 +1,4 @@
-import type { VaultChange } from "@/features/notes/vault/vault-types";
+import type { VaultChange, VaultListingMetadata } from "@/features/notes/vault/vault-types";
 import type {
   DesktopBridge,
   DesktopPluginRecord,
@@ -11,7 +11,7 @@ export type DesktopVaultService = {
   copyEntry: (fromPath: string, toPath: string) => Promise<void>;
   createDirectory: (relativePath: string) => Promise<void>;
   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
-  listFiles: (expectedRoot?: string) => Promise<DesktopVaultFileRecord[]>;
+  listFiles: DesktopBridge["vault"]["listFiles"];
   statFile?: NonNullable<DesktopBridge["vault"]["statFile"]>;
   listMarkdownFiles: () => Promise<DesktopVaultFileRecord[]>;
   moveMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
@@ -59,7 +59,8 @@ function requireVaultCapability<T>(
 }
 
 export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultService {
-  async function listFiles(expectedRoot?: string) {
+  async function listFiles(expectedRoot?: string, metadata?: VaultListingMetadata) {
+    if (metadata !== undefined) return sortFiles(await bridge.vault.listFiles(expectedRoot, metadata));
     return sortFiles(await (expectedRoot === undefined ? bridge.vault.listFiles() : bridge.vault.listFiles(expectedRoot)));
   }
 

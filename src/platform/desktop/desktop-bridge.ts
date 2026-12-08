@@ -1,4 +1,4 @@
-import type { VaultChange } from "@/features/notes/vault/vault-types";
+import type { VaultChange, VaultListingMetadata } from "@/features/notes/vault/vault-types";
 import type {
   AppRuntimeState,
   DesktopAiDockState,
@@ -806,7 +806,7 @@ export type DesktopBridge = {
     copyFile?: (fromPath: string, toPath: string) => Promise<void>;
     createDirectory?: (relativePath: string) => Promise<void>;
     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
-    listFiles: (expectedRoot?: string) => Promise<DesktopVaultFileRecord[]>;
+    listFiles: (expectedRoot?: string, metadata?: VaultListingMetadata) => Promise<DesktopVaultFileRecord[]>;
     statFile?: (relativePath: string, expectedRoot: string) => Promise<DesktopVaultFileRecord | null>;
     // 已知（用户此前授权过）的 vault 根。Workspace Rail 的数据源。
     listRoots?: () => Promise<DesktopVaultRoot[]>;

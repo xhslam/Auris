@@ -4748,11 +4748,11 @@ function registerDesktopHandlers() {
     return getVaultDirectoryInfo();
   });
 
-  ipcMain.handle("shadowing:vault:list-files", async (event, expectedRoot) => {
+  ipcMain.handle("shadowing:vault:list-files", async (event, expectedRoot, metadata) => {
     requireTrustedMainEvent(event);
     const vaultPath = await getVaultPath();
     if (expectedRoot !== undefined && expectedRoot !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
-    return vaultPath ? walkVaultFiles(vaultPath) : [];
+    return vaultPath ? walkVaultFiles(vaultPath, { namesOnly: metadata === "names-only" }) : [];
   });
 
   ipcMain.handle("shadowing:vault:stat-file", async (event, relativePath, expectedRoot) => {

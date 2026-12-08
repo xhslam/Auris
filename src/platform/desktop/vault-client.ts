@@ -1,5 +1,5 @@
 import type { DesktopVaultService } from "@/platform/desktop/vault-service";
-import type { VaultChange, VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
+import type { VaultChange, VaultClient, VaultEntry, VaultListingMetadata } from "@/features/notes/vault/vault-types";
 import { isHiddenVaultPath } from "@/features/notes/vault/vault-path";
 
 export type DesktopVaultClient = VaultClient & {
@@ -40,14 +40,15 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       if (request === rootRequest) client.rootPath = info.vaultPath ?? null;
       return info;
     },
-    statEntry: service.statFile ? async (path) => {
-      if (!client.rootPath || isHiddenVaultPath(path)) return null;
-      const record = await service.statFile!(path, client.rootPath);
+    statEntry: service.statFile ? async (path, expectedRoot = client.rootPath ?? undefined) => {
+      if (!expectedRoot || isHiddenVaultPath(path)) return null;
+      const record = await service.statFile!(path, expectedRoot);
       return record ? toVaultEntry(record) : null;
     } : undefined,
-    async listEntries(expectedRoot?: string) {
-      return (await service.listFiles(expectedRoot ?? client.rootPath ?? undefined))
-        .map(toVaultEntry)
+    async listEntries(expectedRoot?: string, metadata?: VaultListingMetadata) {
+      const root = expectedRoot ?? client.rootPath ?? undefined;
+      const records = metadata === undefined ? await service.listFiles(root) : await service.listFiles(root, metadata);
+      return records.map(toVaultEntry)
         .filter((entry) => !isHiddenVaultPath(entry.path));
     },
     async moveEntry(fromPath: string, toPath: string, expectedRoot?: string) {

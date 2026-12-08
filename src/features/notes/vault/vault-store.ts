@@ -33,6 +33,7 @@ export type VaultRefreshOptions = {
   changedPaths?: readonly string[];
   loadAll?: boolean;
   forceReload?: boolean;
+  onInitialListing?: (snapshot: VaultSnapshot) => void;
 };
 
 export type VaultStoreDebugStats = {
@@ -61,6 +62,7 @@ type PendingRefreshRequest = {
   changedPaths: Set<string> | null;
   loadAll: boolean;
   forceReload: boolean;
+  initialListingObservers: NonNullable<VaultRefreshOptions["onInitialListing"]>[];
   deferreds: Deferred<VaultSnapshot>[];
 };
 
@@ -270,7 +272,16 @@ export function createVaultStore(
     const loaded = await mapWithConcurrency(
       entriesToRead,
       VAULT_READ_CONCURRENCY,
-      async (entry) => {
+      async (listingEntry) => {
+        let entry = listingEntry;
+        // The first directory listing omits metadata. Only acquire it for a
+        // document actually being read so folder timestamps and the cache's
+        // fingerprints remain complete without stat-ing every file up front.
+        if (!reuseParsed && client.rootScopedIo && client.statEntry && expectedRoot !== null &&
+            entry.mtime === null && entry.size === null) {
+          const metadata = await client.statEntry(entry.path, expectedRoot).catch(() => null);
+          if (metadata?.path === entry.path && metadata.kind === "file") entry = metadata;
+        }
         stats.readFileCalls += 1;
         const document = await loadNoteDocument(readClient, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
         return {
@@ -314,7 +325,9 @@ export function createVaultStore(
 
     const latest = await mapWithConcurrency(requests, VAULT_READ_CONCURRENCY, async (entry) => {
       try {
-        return await statEntry(entry.path);
+        return client.rootScopedIo && expectedRoot !== null
+          ? await statEntry(entry.path, expectedRoot)
+          : await statEntry(entry.path);
       } catch {
         return null;
       }
@@ -375,7 +388,17 @@ export function createVaultStore(
     stats.executedRefreshCount += 1;
 
     const expectedRoot = client.rootPath;
-    const rawEntries = await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
+    // No cached metadata exists for a fresh root. Loading formats, recovery,
+    // and file actions only need its authoritative names/paths. Full metadata
+    // is still used on later listings and for an explicit rebuild/export.
+    const initialDesktopListing = client.rootScopedIo && expectedRoot !== null &&
+      snapshot.generatedAt === new Date(0).toISOString() && !options.loadAll;
+    const namesOnly = initialDesktopListing && client.statEntry && !options.forceReload;
+    const rawEntries = client.rootScopedIo && expectedRoot === null
+      ? []
+      : namesOnly
+        ? await client.listEntries(expectedRoot, "names-only")
+        : await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
     // During initial startup the directory-info request may resolve in parallel.
     if (expectedRoot !== null) requireSameRoot(expectedRoot);
     syncRoot();
@@ -438,6 +461,11 @@ export function createVaultStore(
     }
 
     if (pathsToRead.size > 0) {
+      // Publish the authoritative file tree before attempting to read an
+      // initial note. Its provider may be slow, offline, or require hydration.
+      if (initialDesktopListing && options.onInitialListing) {
+        options.onInitialListing(publish(entries));
+      }
       await readEntries(entries, pathsToRead);
     }
 
@@ -482,6 +510,9 @@ export function createVaultStore(
               eagerPaths: Array.from(req.eagerPaths),
               forceReload: req.forceReload,
               loadAll: req.loadAll,
+              onInitialListing: req.initialListingObservers.length
+                ? (listing) => req.initialListingObservers.forEach((observe) => observe(listing))
+                : undefined,
             });
             req.deferreds.forEach((d) => d.resolve(result));
           } catch (error) {
@@ -531,6 +562,7 @@ export function createVaultStore(
           eagerPaths: new Set((options.eagerPaths ?? []).map(normalizeVaultPath)),
           forceReload: !!options.forceReload,
           loadAll: !!options.loadAll,
+          initialListingObservers: options.onInitialListing ? [options.onInitialListing] : [],
         };
       } else {
         (options.eagerPaths ?? []).forEach((path) =>
@@ -544,6 +576,7 @@ export function createVaultStore(
           options.changedPaths.forEach((path) => pendingRefresh!.changedPaths!.add(path));
         }
         pendingRefresh.loadAll = pendingRefresh.loadAll || !!options.loadAll;
+        if (options.onInitialListing) pendingRefresh.initialListingObservers.push(options.onInitialListing);
         pendingRefresh.forceReload = pendingRefresh.forceReload || !!options.forceReload;
       }
 

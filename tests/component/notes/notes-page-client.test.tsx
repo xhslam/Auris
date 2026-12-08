@@ -251,6 +251,55 @@ describe("NotesPageClient", () => {
     vi.useRealTimers();
   });
 
+  it("finishes foreground Vault loading even if a watcher refresh overlaps the initial listing", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([]);
+    const listing = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["vault"]["listFiles"]>>>();
+    vi.mocked(desktopBridge.vault.listFiles).mockImplementationOnce(() => listing.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(desktopBridge.vault.listFiles).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("notes-v2-loading-state")).toBeInTheDocument();
+
+    // A real watcher callback starts a background request. The ignored path
+    // is not a file the workspace should load or display.
+    await act(async () => {
+      desktopBridge.writeExternalFile(".shadowing/ignored.md", "private state");
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(screen.getByTestId("notes-v2-loading-state")).toBeInTheDocument();
+
+    await act(async () => {
+      listing.resolve([]);
+      await vi.runAllTimersAsync();
+    });
+
+    expect(desktopBridge.vault.listFiles).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
+    expect(screen.queryByText("正在加载文件…")).not.toBeInTheDocument();
+  });
+
+  it("renders the Vault explorer while its first note is still reading", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh();
+    const first = Promise.withResolvers<string>();
+    vi.mocked(desktopBridge.vault.readFile).mockImplementationOnce(() => first.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId="notes/rhythm-drill.md" />);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+    expect(desktopBridge.vault.readFile).toHaveBeenCalledWith("notes/rhythm-drill.md", "C:/vault");
+    expect(screen.getByRole("button", { name: "rhythm-drill.md" })).toBeVisible();
+    expect(screen.getByTestId("notes-v2-loading-state")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve("# Rhythm Drill\n\nRead after the tree.");
+      await vi.runAllTimersAsync();
+    });
+    expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
+    expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Read after the tree.");
+  });
+
   it("opens the file explorer directly and keeps it beside the editor", async () => {
     getDesktopBridgeMock.mockReturnValue(createDesktopBridgeWithDelayedRefresh());
     render(<NotesPageClient />);

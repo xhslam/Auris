@@ -107,6 +107,7 @@ export function useNotesRuntime() {
   const currentGenerationRef = useRef<number>(1);
   const committedRevisionRef = useRef<number>(0);
   const activeRequestIdRef = useRef<number>(0);
+  const foregroundRequestIdRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -129,7 +130,10 @@ export function useNotesRuntime() {
     async (options?: RefreshSnapshotOptions) => {
       const showLoading = options?.showLoading ?? true;
       const reqId = ++activeRequestIdRef.current;
-      if (showLoading) setIsLoading(true);
+      if (showLoading) {
+        foregroundRequestIdRef.current = reqId;
+        setIsLoading(true);
+      }
 
       try {
         const beforeRoot = client.rootPath;
@@ -149,42 +153,42 @@ export function useNotesRuntime() {
           committedRevisionRef.current = 0;
         }
         const targetGeneration = currentGenerationRef.current;
-        const nextSnapshot = await vaultStore.refresh({
+        const commitSnapshot = (nextSnapshot: VaultSnapshot) => {
+          if (
+            !isMountedRef.current ||
+            currentGenerationRef.current !== targetGeneration ||
+            client.rootPath !== targetRoot ||
+            currentRootIdRef.current !== rootId ||
+            nextSnapshot.rootPath !== targetRoot ||
+            (nextSnapshot.revision != null &&
+              nextSnapshot.revision < committedRevisionRef.current)
+          ) {
+            return null;
+          }
+
+          if (nextSnapshot.revision === committedRevisionRef.current) {
+            // Let a save caller retire its overlay even when rereading the disk
+            // didn't justify publishing another React revision.
+            return options?.changedPaths ? nextSnapshot : null;
+          }
+
+          if (nextSnapshot.revision != null) {
+            committedRevisionRef.current = nextSnapshot.revision;
+          }
+
+          startTransition(() => {
+            if (info) setDirectoryInfo(info);
+            setSnapshot(nextSnapshot);
+            setErrorMessage(null);
+          });
+          return nextSnapshot;
+        };
+        return commitSnapshot(await vaultStore.refresh({
           changedPaths: beforeRoot === targetRoot ? options?.changedPaths : undefined,
           eagerPaths: beforeRoot === targetRoot ? options?.eagerPaths : undefined,
           forceReload: options?.forceReload,
-        });
-
-        if (
-          !isMountedRef.current ||
-          currentGenerationRef.current !== targetGeneration ||
-          client.rootPath !== targetRoot ||
-          currentRootIdRef.current !== rootId ||
-          nextSnapshot.rootPath !== targetRoot ||
-          (nextSnapshot.revision != null &&
-            nextSnapshot.revision < committedRevisionRef.current)
-        ) {
-          return null;
-        }
-
-        if (nextSnapshot.revision === committedRevisionRef.current) {
-          // A path reread can confirm the existing disk snapshot without
-          // publishing a second revision. The save caller can still retire
-          // its overlay using that observation.
-          return options?.changedPaths ? nextSnapshot : null;
-        }
-
-        if (nextSnapshot.revision != null) {
-          committedRevisionRef.current = nextSnapshot.revision;
-        }
-
-        startTransition(() => {
-          if (info) setDirectoryInfo(info);
-          setSnapshot(nextSnapshot);
-          setErrorMessage(null);
-        });
-
-        return nextSnapshot;
+          onInitialListing: commitSnapshot,
+        }));
       } catch (error) {
         if (isMountedRef.current && activeRequestIdRef.current === reqId) {
           setErrorMessage(
@@ -195,7 +199,10 @@ export function useNotesRuntime() {
         }
         return null;
       } finally {
-        if (showLoading && isMountedRef.current && activeRequestIdRef.current === reqId) {
+        // Watcher refreshes and background document loads use the same
+        // request ordering but never own the foreground loading indicator.
+        if (isMountedRef.current && foregroundRequestIdRef.current === reqId) {
+          foregroundRequestIdRef.current = null;
           setIsLoading(false);
         }
       }
@@ -205,6 +212,10 @@ export function useNotesRuntime() {
 
   const ensureDocuments = useCallback(
     async (paths: readonly string[]) => {
+      // Workspace tabs from a prior session can hydrate before the desktop
+      // identifies its current root. A relative path isn't scoped until then.
+      const targetRoot = client.rootPath;
+      if (client.rootScopedIo && targetRoot === null) return null;
       const reqId = ++activeRequestIdRef.current;
       const targetGeneration = currentGenerationRef.current;
       const targetRootId = currentRootIdRef.current;
@@ -216,6 +227,8 @@ export function useNotesRuntime() {
           !isMountedRef.current ||
           currentGenerationRef.current !== targetGeneration ||
           currentRootIdRef.current !== targetRootId ||
+          client.rootPath !== targetRoot ||
+          nextSnapshot.rootPath !== targetRoot ||
           (nextSnapshot.revision != null &&
             nextSnapshot.revision <= committedRevisionRef.current)
         ) {
@@ -243,7 +256,7 @@ export function useNotesRuntime() {
         return null;
       }
     },
-    [vaultStore],
+    [client, vaultStore],
   );
 
   const rebuildIndex = useCallback(async () => {

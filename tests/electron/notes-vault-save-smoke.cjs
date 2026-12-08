@@ -9,6 +9,8 @@ if (process.versions.electron) {
   const vault = process.env.AURIS_VAULT_SMOKE_DIR;
   if (!vault || process.env.AURIS_PACKAGED_SMOKE !== "1") throw new Error("Missing isolated smoke profile.");
   const counts = globalThis.aurisVaultSmoke = { readdir: 0, stat: 0, readFile: 0 };
+  const initialBody = Promise.withResolvers();
+  globalThis.aurisVaultReleaseInitialBody = initialBody.resolve;
   for (const method of Object.keys(counts)) {
     const original = fsp[method];
     fsp[method] = function(file, ...args) {
@@ -16,6 +18,11 @@ if (process.versions.electron) {
         const relative = path.relative(vault, file);
         if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
           counts[method]++;
+          // Simulate a slow first note on a synced Vault. Its body must not
+          // gate the complete file tree. No real files are held or modified.
+          if (method === "readFile" && relative === "aaa-vault-save.md") {
+            return initialBody.promise.then(() => original.call(this, file, ...args));
+          }
         }
       }
       return original.call(this, file, ...args);
@@ -54,6 +61,8 @@ async function main() {
   await fsp.mkdir(out, { recursive: true });
   const vault = await fsp.realpath(profile).then(real => path.join(real, "vault"));
   await fsp.mkdir(vault);
+  // Isolate cold listing from the first-ever internal plugins mkdir event.
+  await fsp.mkdir(path.join(vault, ".shadowing", "plugins"), { recursive: true });
   const fixture = path.join(vault, "aaa-vault-save.md");
   const beforeRename = path.join(vault, "aab-before-rename.md");
   const afterRename = path.join(vault, "aac-after-rename.md");
@@ -93,10 +102,28 @@ async function main() {
     app = await _electron.launch({ args: [...flags, __filename, "--dev"], env, timeout: 90_000 });
     page = await app.firstWindow({ timeout: 90_000 });
     page.setDefaultTimeout(30_000);
+    const counts = () => app.evaluate(() => ({ ...globalThis.aurisVaultSmoke }));
+    const zero = () => app.evaluate(() => {
+      for (const method of Object.keys(globalThis.aurisVaultSmoke)) globalThis.aurisVaultSmoke[method] = 0;
+    });
+    await zero();
+    const coldStarted = performance.now();
     await page.goto(base + "/notes");
     const tree = page.getByRole("tree").first();
     const fixtureButton = tree.getByRole("button", { name: path.basename(fixture), exact: true });
     await expect(fixtureButton).toBeVisible({ timeout: 90_000 });
+    const coldElapsed = performance.now() - coldStarted;
+    const coldCounts = await counts();
+    evidence.coldOpen = {
+      treeVisibleMs: Math.round(coldElapsed),
+      ...coldCounts,
+      watcherEvents: await app.evaluate(() => globalThis.aurisVaultWatchEvents),
+    };
+    assert.ok(coldCounts.readdir > 0, "cold open did not enumerate the generated Vault");
+    assert.ok(coldCounts.stat < 100, "cold open must not stat 10,000 files: " + JSON.stringify(coldCounts));
+    assert.ok(coldCounts.readFile < 20, "cold open must not read the whole Vault: " + JSON.stringify(coldCounts));
+    evidence.checks.push("Cold file tree appeared before the blocked first note and without per-file stats");
+    await app.evaluate(() => globalThis.aurisVaultReleaseInitialBody());
     await fixtureButton.click();
     await expect(fixtureButton).toHaveAttribute("data-active", "true");
     evidence.checks.push("Opened the note from the Vault file tree, not as a standalone document");
@@ -110,10 +137,6 @@ async function main() {
 
     const saveMarker = "notes-smoke-marker-a";
     const externalMarker = "notes-smoke-marker-b";
-    const counts = () => app.evaluate(() => ({ ...globalThis.aurisVaultSmoke }));
-    const zero = () => app.evaluate(() => {
-      for (const method of Object.keys(globalThis.aurisVaultSmoke)) globalThis.aurisVaultSmoke[method] = 0;
-    });
     async function measureBodySave(file, marker, countsKey) {
       await editor.locator("p").last().click();
       await editor.press("End");
@@ -191,7 +214,10 @@ async function main() {
     throw error;
   } finally {
     await fsp.writeFile(path.join(out, "evidence.json"), JSON.stringify(evidence, null, 2));
-    if (app) await app.close().catch(() => {});
+    if (app) {
+      await app.evaluate(() => globalThis.aurisVaultReleaseInitialBody()).catch(() => {});
+      await app.close().catch(() => {});
+    }
     server.kill();
     fs.closeSync(log);
     await fsp.rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
