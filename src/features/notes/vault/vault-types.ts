@@ -42,7 +42,7 @@ export type VaultViewState = {
   errorMessage: string | null;
 };
 
-export type VaultListingMetadata = "names-only" | "complete";
+export type VaultListingMetadata = "names-only" | "complete" | "daily-names";
 
 export type VaultListing = {
   entries: VaultEntry[];

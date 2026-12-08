@@ -290,7 +290,7 @@ describe("NotesPageClient", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(240); });
     expect(desktopBridge.vault.readFile).toHaveBeenCalledWith("notes/rhythm-drill.md", "C:/vault");
     expect(screen.getByRole("button", { name: "rhythm-drill.md" })).toBeVisible();
-    expect(screen.getByTestId("notes-v2-loading-state")).toBeInTheDocument();
+    expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
 
     await act(async () => {
       first.resolve("# Rhythm Drill\n\nRead after the tree.");
@@ -298,6 +298,111 @@ describe("NotesPageClient", () => {
     });
     expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
     expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Read after the tree.");
+  });
+
+  it.each([false, true])(
+    "honors selection while the resumed note is pending (first finishes before selected note: %s)",
+    async (completeFirstEarly) => {
+      const firstPath = "notes/aaa-slow.md";
+      const secondPath = "notes/bbb-ready.md";
+      const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+        [firstPath, "# Aaa Slow\n\nFirst note has not finished."],
+        [secondPath, "# Bbb Ready\n\nReady to edit."],
+      ]);
+      const desktopRead = desktopBridge.vault.readFile;
+      const slow = Promise.withResolvers<string>();
+      const selected = Promise.withResolvers<string>();
+      const firstSource = "# Aaa Slow\n\nFirst note has not finished.";
+      const secondSource = "# Bbb Ready\n\nReady to edit.";
+      vi.mocked(desktopRead)
+        .mockImplementationOnce(() => slow.promise)
+        .mockImplementationOnce(() => selected.promise);
+      getDesktopBridgeMock.mockReturnValue(desktopBridge);
+      render(<NotesPageClient resumeNoteId={firstPath} />);
+
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+        expect(desktopRead).toHaveBeenCalledExactlyOnceWith(firstPath, "C:/vault");
+        const button = screen.getByRole("button", { name: "bbb-ready.md" });
+        await act(async () => {
+          fireEvent.click(button);
+          await vi.runAllTimersAsync();
+        });
+        expect(desktopRead).toHaveBeenCalledWith(secondPath, "C:/vault");
+        if (completeFirstEarly) {
+          await act(async () => {
+            slow.resolve(firstSource);
+            await vi.runAllTimersAsync();
+          });
+          expect(button).toHaveAttribute("data-active", "true");
+        }
+        await act(async () => {
+          selected.resolve(secondSource);
+          await vi.runAllTimersAsync();
+        });
+        expect(button).toHaveAttribute("data-active", "true");
+        const host = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+        expect(host).toHaveTextContent("Ready to edit.");
+        expect(desktopRead).toHaveBeenCalledWith(secondPath, "C:/vault");
+        expect(vi.mocked(desktopRead).mock.calls.filter(([path]) => path === firstPath)).toHaveLength(1);
+
+        const editor = host.__notesRichEditorView;
+        if (!editor) throw new Error("Expected the second note's editor.");
+        await act(async () => {
+          editor.dispatch(editor.state.tr.insertText(" Still ready.", editor.state.doc.content.size - 1));
+        });
+        expect(host).toHaveTextContent("Ready to edit. Still ready.");
+        await act(async () => {
+          slow.resolve(firstSource);
+          await vi.runAllTimersAsync();
+        });
+        expect(button).toHaveAttribute("data-active", "true");
+        expect(host).toHaveTextContent("Ready to edit. Still ready.");
+      } finally {
+        await act(async () => {
+          slow.resolve(firstSource);
+          selected.resolve(secondSource);
+          await vi.runAllTimersAsync();
+        });
+      }
+    },
+  );
+
+  it("lists a newly activated watcher root by name but retains same-root complete refresh", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh();
+    let vaultPath = "C:/vault";
+    vi.mocked(desktopBridge.vault.getDirectoryInfo).mockImplementation(async () => ({
+      directoryName: vaultPath.split("/").at(-1) ?? null,
+      hasVault: true,
+      pluginDirectory: `${vaultPath}/.shadowing/plugins`,
+      vaultPath,
+    }));
+    desktopBridge.vault.statFile = vi.fn(async (path, root) => ({
+      absolutePath: `${root}/${path}`,
+      fileName: path.split("/").at(-1) ?? path,
+      relativePath: path,
+      mtime: "2026-12-08T00:00:00.000Z",
+      size: 100,
+    }));
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(desktopBridge.vault.listFiles).toHaveBeenLastCalledWith("C:/vault", "names-only");
+
+    // Root changes and unknown same-root changes share a full watcher signal.
+    // Only a freshly proven different root has no old metadata to invalidate.
+    vaultPath = "D:/different-vault";
+    await act(async () => {
+      desktopBridge.writeExternalFile("notes/rhythm-drill.md", "# New root");
+      await vi.runAllTimersAsync();
+    });
+    expect(desktopBridge.vault.listFiles).toHaveBeenLastCalledWith(vaultPath, "names-only");
+
+    await act(async () => {
+      desktopBridge.writeExternalFile("notes/rhythm-drill.md", "# Same root edited");
+      await vi.runAllTimersAsync();
+    });
+    expect(desktopBridge.vault.listFiles).toHaveBeenLastCalledWith(vaultPath);
   });
 
   it("opens the file explorer directly and keeps it beside the editor", async () => {

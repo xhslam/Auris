@@ -34,6 +34,7 @@ export type VaultRefreshOptions = {
   loadAll?: boolean;
   forceReload?: boolean;
   onInitialListing?: (snapshot: VaultSnapshot) => void;
+  onDeferredDocument?: (snapshot: VaultSnapshot) => void;
 };
 
 export type VaultStoreDebugStats = {
@@ -63,6 +64,7 @@ type PendingRefreshRequest = {
   loadAll: boolean;
   forceReload: boolean;
   initialListingObservers: NonNullable<VaultRefreshOptions["onInitialListing"]>[];
+  deferredDocumentObservers: NonNullable<VaultRefreshOptions["onDeferredDocument"]>[];
   deferreds: Deferred<VaultSnapshot>[];
 };
 
@@ -122,6 +124,12 @@ export function createVaultStore(
   const entryPositions = new Map<string, number>();
   const documentPositions = new Map<string, number>();
   let fullyIndexed = false;
+  let deferredRead: {
+    generation: number;
+    path: string;
+    root: string;
+    completion: Promise<VaultSnapshot>;
+  } | null = null;
 
   let isExecuting = false;
   let pendingRefresh: PendingRefreshRequest | null = null;
@@ -163,6 +171,7 @@ export function createVaultStore(
     entryPositions.clear();
     documentPositions.clear();
     fullyIndexed = false;
+    deferredRead = null;
     generation += 1;
     rootId = client.rootPath ?? "vault";
     snapshot = {
@@ -255,55 +264,76 @@ export function createVaultStore(
     return snapshot;
   }
 
+  async function loadEntry(
+    entry: VaultEntry,
+    expectedRoot: string | null,
+    reuseParsed: boolean,
+  ) {
+    const readClient = client.rootScopedIo && expectedRoot !== null ? {
+      readFile: (path: string) => client.readFile(path, expectedRoot),
+    } : client;
+    // Cold listings omit metadata; fill it in only for text we actually read.
+    if (!reuseParsed && client.rootScopedIo && client.statEntry && expectedRoot !== null &&
+        entry.mtime === null && entry.size === null) {
+      const metadata = await client.statEntry(entry.path, expectedRoot).catch(() => null);
+      if (metadata?.path === entry.path && metadata.kind === "file") entry = metadata;
+    }
+    stats.readFileCalls += 1;
+    const document = await loadNoteDocument(readClient, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
+    return { document, entry };
+  }
+
+  function storeLoadedEntry({ document, entry }: Awaited<ReturnType<typeof loadEntry>>) {
+    if (document) {
+      documentCache.set(entry.path, { document, mtime: entry.mtime, size: entry.size });
+    } else {
+      documentCache.delete(entry.path);
+    }
+  }
+
   async function readEntries(
     entries: VaultEntry[],
     pathsToRead: Set<string>,
     reuseParsed = false,
   ) {
     const expectedRoot = client.rootPath;
-    const readClient = client.rootScopedIo && expectedRoot !== null ? {
-      ...client,
-      readFile: (path: string) => client.readFile(path, expectedRoot),
-    } : client;
     const entriesToRead = entries.filter(
       (entry) => isEditableFile(entry) && pathsToRead.has(entry.path),
     );
-
     const loaded = await mapWithConcurrency(
       entriesToRead,
       VAULT_READ_CONCURRENCY,
-      async (listingEntry) => {
-        let entry = listingEntry;
-        // The first directory listing omits metadata. Only acquire it for a
-        // document actually being read so folder timestamps and the cache's
-        // fingerprints remain complete without stat-ing every file up front.
-        if (!reuseParsed && client.rootScopedIo && client.statEntry && expectedRoot !== null &&
-            entry.mtime === null && entry.size === null) {
-          const metadata = await client.statEntry(entry.path, expectedRoot).catch(() => null);
-          if (metadata?.path === entry.path && metadata.kind === "file") entry = metadata;
-        }
-        stats.readFileCalls += 1;
-        const document = await loadNoteDocument(readClient, entry, reuseParsed ? documentCache.get(entry.path)?.document : undefined);
-        return {
-          document,
-          entry,
-          path: entry.path,
-        };
-      },
+      (entry) => loadEntry(entry, expectedRoot, reuseParsed),
     );
-
     requireSameRoot(expectedRoot);
-    loaded.forEach(({ document, entry, path }) => {
-      if (document) {
-        documentCache.set(path, {
-          document,
-          mtime: entry.mtime,
-          size: entry.size,
-        });
-      } else {
-        documentCache.delete(path);
+    loaded.forEach(storeLoadedEntry);
+  }
+
+  function deferFirstDocument(entry: VaultEntry, root: string, options: VaultRefreshOptions) {
+    const epoch = generation;
+    const isCurrent = () => deferredRead?.completion === completion &&
+      generation === epoch && client.rootPath === root && snapshot.rootPath === root;
+    const completion = Promise.resolve().then(async () => {
+      if (!isCurrent()) return snapshot;
+      try {
+        const loaded = await loadEntry(entry, root, false);
+        if (!isCurrent()) return snapshot;
+        storeLoadedEntry(loaded);
+        updateWarmCoverage();
+        const next = publish(snapshot.entries);
+        options.onDeferredDocument?.(next);
+        return next;
+      } catch (error) {
+        if (isCurrent()) throw error;
+        return snapshot;
       }
+    }).finally(() => {
+      if (deferredRead?.completion === completion) deferredRead = null;
     });
+    // Automatic prefetch has no editor requesting errors. A user who has
+    // explicitly opened the same note joins this promise and sees its error.
+    void completion.catch(() => {});
+    deferredRead = { path: entry.path, root, generation: epoch, completion };
   }
 
   // File-only fast path: a create, delete, directory mutation, unknown
@@ -314,6 +344,7 @@ export function createVaultStore(
     const expectedRoot = snapshot.rootPath;
     const changed = new Set(paths.map(normalizeVaultPath).filter((path) => !isHiddenVaultPath(path)));
     if (!changed.size) return snapshot;
+    if (deferredRead && changed.has(deferredRead.path)) deferredRead = null;
 
     const requests: VaultEntry[] = [];
     for (const path of changed) {
@@ -384,6 +415,9 @@ export function createVaultStore(
       const incremental = await refreshChangedEntries(options.changedPaths);
       if (incremental) return incremental;
     }
+    // A complete listing may remove or replace the speculative note without
+    // a named event. Only its old owner can retire a live speculative result.
+    deferredRead = null;
     stats.listEntriesCalls += 1;
     stats.executedRefreshCount += 1;
 
@@ -424,10 +458,10 @@ export function createVaultStore(
           ...eagerSet,
         ]);
 
-    if (!options.loadAll && targetPaths.size === 0) {
-      const initialPath = chooseInitialPath(entries);
-      if (initialPath) targetPaths.add(initialPath);
-    }
+    const autoPath = !options.loadAll && targetPaths.size === 0
+      ? chooseInitialPath(entries)
+      : null;
+    if (autoPath) targetPaths.add(autoPath);
 
     const pathsToRead = new Set<string>();
 
@@ -461,8 +495,19 @@ export function createVaultStore(
     }
 
     if (pathsToRead.size > 0) {
-      // Publish the authoritative file tree before attempting to read an
-      // initial note. Its provider may be slow, offline, or require hydration.
+      if (client.rootScopedIo && expectedRoot !== null &&
+          (initialDesktopListing || autoPath) && pathsToRead.size === 1 &&
+          (options.onInitialListing || options.onDeferredDocument)) {
+        // Names are authoritative now; an opportunistic first body is not a
+        // directory transaction. Don't keep later opens or a root switch
+        // behind one slow provider. Full rebuilds and warm refreshes of cached
+        // content still use the ordinary serialized path.
+        const listing = publish(entries);
+        const entry = entries.find((entry) => pathsToRead.has(entry.path))!;
+        deferFirstDocument(entry, expectedRoot, options);
+        options.onInitialListing?.(listing);
+        return listing;
+      }
       if (initialDesktopListing && options.onInitialListing) {
         options.onInitialListing(publish(entries));
       }
@@ -512,6 +557,9 @@ export function createVaultStore(
               loadAll: req.loadAll,
               onInitialListing: req.initialListingObservers.length
                 ? (listing) => req.initialListingObservers.forEach((observe) => observe(listing))
+                : undefined,
+              onDeferredDocument: req.deferredDocumentObservers.length
+                ? (next) => req.deferredDocumentObservers.forEach((observe) => observe(next))
                 : undefined,
             });
             req.deferreds.forEach((d) => d.resolve(result));
@@ -563,6 +611,7 @@ export function createVaultStore(
           forceReload: !!options.forceReload,
           loadAll: !!options.loadAll,
           initialListingObservers: options.onInitialListing ? [options.onInitialListing] : [],
+          deferredDocumentObservers: options.onDeferredDocument ? [options.onDeferredDocument] : [],
         };
       } else {
         (options.eagerPaths ?? []).forEach((path) =>
@@ -577,6 +626,7 @@ export function createVaultStore(
         }
         pendingRefresh.loadAll = pendingRefresh.loadAll || !!options.loadAll;
         if (options.onInitialListing) pendingRefresh.initialListingObservers.push(options.onInitialListing);
+        if (options.onDeferredDocument) pendingRefresh.deferredDocumentObservers.push(options.onDeferredDocument);
         pendingRefresh.forceReload = pendingRefresh.forceReload || !!options.forceReload;
       }
 
@@ -606,8 +656,23 @@ export function createVaultStore(
   }
 
   function loadDocuments(paths: readonly string[]): Promise<VaultSnapshot> {
-    const normalizedRequested = paths.map(normalizeVaultPath);
+    const requested = paths.map(normalizeVaultPath);
+    const first = deferredRead;
+    if (!first || first.root !== client.rootPath || first.generation !== generation || !requested.includes(first.path)) {
+      return scheduleDocumentLoad(requested);
+    }
 
+    // Opening the same note joins its existing read without monopolizing the
+    // serializer. Other paths may be loaded while this one is unresolved.
+    const otherPaths = requested.filter((path) => path !== first.path);
+    const others = otherPaths.length ? scheduleDocumentLoad(otherPaths) : Promise.resolve(snapshot);
+    return Promise.all([first.completion, others]).then(() => {
+      if (client.rootPath !== first.root || generation !== first.generation) return snapshot;
+      return documentCache.has(first.path) ? snapshot : scheduleDocumentLoad([first.path]);
+    });
+  }
+
+  function scheduleDocumentLoad(normalizedRequested: readonly string[]): Promise<VaultSnapshot> {
     if (isExecuting) {
       if (pendingLoad === null) {
         pendingLoad = {
@@ -625,7 +690,7 @@ export function createVaultStore(
 
     syncRoot();
     if (snapshot.generatedAt === new Date(0).toISOString()) {
-      return scheduleRefresh({ eagerPaths: paths });
+      return scheduleRefresh({ eagerPaths: normalizedRequested });
     }
 
     const missingPaths = normalizedRequested.filter((path) => !documentCache.has(path));

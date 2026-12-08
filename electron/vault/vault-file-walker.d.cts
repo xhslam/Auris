@@ -10,7 +10,7 @@ declare namespace vaultFileWalker {
   };
   type WalkOptions = {
     namesOnly?: boolean;
-    mode?: "names-only" | "complete";
+    mode?: "names-only" | "daily-names" | "complete";
   };
   type Dependencies = {
     readdir?: (path: string, options: { withFileTypes: true }) => Promise<DirectoryEntry[]>;

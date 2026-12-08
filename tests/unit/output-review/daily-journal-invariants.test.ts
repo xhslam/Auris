@@ -81,3 +81,19 @@ describe("daily review journal invariants", () => {
     }), { seed: 31203, numRuns: 80 });
   });
 });
+
+it("does not ask the desktop Vault to stat unrelated files just to count daily entries", async () => {
+  const root = "/vault/Learning";
+  const record = (relativePath: string, size: number | null = null): DesktopVaultFileRecord => ({
+    absolutePath: `${root}/${relativePath}`, fileName: relativePath.split("/").at(-1)!, relativePath, size,
+  });
+  const listFiles = vi.fn(async () => [record("daily/2024-02-29.md"), record("daily/2024-02-01.md"),
+    record("daily/2024-03-01.md"), record("daily/2024-02-30.md"), record("docs/2024-02-15.md"),
+    record("daily/archive/2024-02-01.md")]);
+  const statFile = vi.fn(async (path: string, _expectedRoot: string) => record(path, path.includes("02-01") ? 0 : 24));
+  const vault = { ...journalVault("Learning"), listFiles, statFile };
+  expect(await countDailyJournalDays(vault, today)).toBe(1);
+  expect(listFiles).toHaveBeenCalledExactlyOnceWith(root, "daily-names");
+  expect(statFile.mock.calls).toEqual([["daily/2024-02-29.md", root], ["daily/2024-02-01.md", root]]);
+  expect(vault.readFile).not.toHaveBeenCalled();
+});

@@ -62,3 +62,23 @@ it("walks exactly the eligible entries irrespective of enumeration order and met
     expect(statPaths).toEqual([]);
   }), { numRuns: 100 });
 });
+
+it.each(["/fixture", "/fixture/DAILY"])("limits daily journal discovery to one directory in %s", async root => {
+  const directory = (name: string) => ({ name, isDirectory: () => true });
+  const file = (name: string) => ({ name, isDirectory: () => false });
+  const nestedRoot = root === "/fixture";
+  const dailyDir = nestedRoot ? "/fixture/daily" : root;
+  const visited: string[] = [];
+  const walk = createVaultFileWalker({
+    readdir: async path => {
+      visited.push(path);
+      if (nestedRoot && path === root) return [directory("docs"), directory("daily"), file("2024-02-01.md")];
+      if (path === dailyDir) return [directory("nested"), file("2024-02-02.md"), file("draft.md"), directory("2024-02-04.md")];
+      throw new Error("Unexpected traversal: " + path);
+    },
+    stat: async () => { throw new Error("Names-only discovery must not stat files"); },
+  });
+  expect((await walk(root, { mode: "daily-names" })).map(x => x.relativePath))
+    .toEqual([`${nestedRoot ? "daily/" : ""}2024-02-02.md`]);
+  expect(visited).toEqual(nestedRoot ? [root, dailyDir] : [root]);
+});

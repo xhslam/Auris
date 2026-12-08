@@ -175,7 +175,7 @@ export function createNoteDocument(input: {
 }
 
 export async function loadNoteDocument(
-  client: VaultClient,
+  client: Pick<VaultClient, "readFile">,
   entry: Pick<VaultEntry, "mtime" | "path">,
   cached?: NoteDocument,
 ) {

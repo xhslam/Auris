@@ -87,9 +87,20 @@ async function main() {
     AURIS_VAULT_SMOKE_DIR: vault, SHADOWING_DESKTOP_URL: base };
   delete env.ELECTRON_RUN_AS_NODE;
   const log = fs.openSync(path.join(out, "server.log"), "w");
-  const server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--webpack", "-p", "34887", "--hostname", "127.0.0.1"],
-    { cwd: root, env, stdio: ["ignore", log, log] });
-  const evidence = { platform: process.platform, arch: process.arch, mode: "source Electron + Next dev", checks: [] };
+  const production = process.env.AURIS_VAULT_SMOKE_PRODUCTION === "1";
+  const standalone = path.join(root, ".next", "standalone");
+  if (production) {
+    // Match the packaged static layout but keep the real Electron process
+    // pointed at the isolated smoke profile, not any user installation.
+    await fsp.cp(path.join(root, ".next", "static"), path.join(standalone, ".next", "static"), { recursive: true });
+    await fsp.cp(path.join(root, "public"), path.join(standalone, "public"), { recursive: true });
+  }
+  const server = spawn(process.execPath, production
+    ? [path.join(standalone, "server.js")]
+    : [require.resolve("next/dist/bin/next"), "dev", "--webpack", "-p", "34887", "--hostname", "127.0.0.1"],
+    { cwd: production ? standalone : root, env: { ...env, HOSTNAME: "127.0.0.1", PORT: "34887" }, stdio: ["ignore", log, log] });
+  const evidence = { platform: process.platform, arch: process.arch,
+    mode: production ? "source Electron + production Next standalone" : "source Electron + Next dev", checks: [] };
   let app; let page;
   try {
     await expect.poll(async () => {
@@ -123,11 +134,21 @@ async function main() {
     assert.ok(coldCounts.stat < 100, "cold open must not stat 10,000 files: " + JSON.stringify(coldCounts));
     assert.ok(coldCounts.readFile < 20, "cold open must not read the whole Vault: " + JSON.stringify(coldCounts));
     evidence.checks.push("Cold file tree appeared before the blocked first note and without per-file stats");
+    const editor = page.locator(".ProseMirror");
+    const otherButton = tree.getByRole("button", { name: path.basename(beforeRename), exact: true });
+    await fixtureButton.click();
+    await expect(fixtureButton).toHaveAttribute("data-active", "true");
+    const interactiveStarted = performance.now();
+    await otherButton.click();
+    await expect(editor).toContainText("legacy-body", { timeout: 15_000 });
+    await expect(otherButton).toHaveAttribute("data-active", "true");
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    evidence.coldOpen.secondaryNoteUsableMs = Math.round(performance.now() - interactiveStarted);
+    evidence.checks.push("A different note opened and became editable while the first disk read was still blocked");
     await app.evaluate(() => globalThis.aurisVaultReleaseInitialBody());
     await fixtureButton.click();
     await expect(fixtureButton).toHaveAttribute("data-active", "true");
     evidence.checks.push("Opened the note from the Vault file tree, not as a standalone document");
-    const editor = page.locator(".ProseMirror");
     await expect(editor).toContainText("editor-line", { timeout: 60_000 });
     const searchBox = page.getByPlaceholder(/搜索当前笔记库|search.*vault/i);
     if (!await searchBox.isVisible()) await page.getByRole("button", { name: /打开笔记检索面板|open.*search/i }).click();

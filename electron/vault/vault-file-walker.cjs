@@ -50,7 +50,9 @@ function createVaultFileWalker({
   statConcurrency = DEFAULT_STAT_CONCURRENCY,
 } = {}) {
   return async function walkVaultFiles(vaultPath, options = {}) {
-    const isNamesOnly = options.namesOnly === true || options.mode === "names-only";
+    const dailyOnly = options.mode === "daily-names";
+    const isNamesOnly = dailyOnly || options.namesOnly === true || options.mode === "names-only";
+    const dailyIsRoot = dailyOnly && path.basename(vaultPath).toLowerCase() === "daily";
     const records = [];
     const pendingDirectories = [""];
 
@@ -62,6 +64,15 @@ function createVaultFileWalker({
       const filesInDirectory = [];
 
       for (const entry of entries) {
+        if (dailyOnly) {
+          // Use the same trusted root walk and never follow a symlinked daily folder.
+          // Only its own immediate Markdown children can contribute to the review count.
+          if (!dailyIsRoot && relativeDirectory === "") {
+            if (entry.name === "daily" && entry.isDirectory()) pendingDirectories.push(entry.name);
+            continue;
+          }
+          if (entry.isDirectory() || !/^\d{4}-\d{2}-\d{2}\.md$/u.test(entry.name)) continue;
+        }
         if (
           relativeDirectory === "" &&
           entry.isDirectory() &&

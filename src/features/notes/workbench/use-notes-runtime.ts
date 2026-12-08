@@ -186,8 +186,11 @@ export function useNotesRuntime() {
         return commitSnapshot(await vaultStore.refresh({
           changedPaths: beforeRoot === targetRoot ? options?.changedPaths : undefined,
           eagerPaths: beforeRoot === targetRoot ? options?.eagerPaths : undefined,
-          forceReload: options?.forceReload,
+          // A full watcher signal for the previous root has no cached
+          // metadata to invalidate in a different, freshly listed vault.
+          forceReload: beforeRoot === targetRoot ? options?.forceReload : undefined,
           onInitialListing: commitSnapshot,
+          onDeferredDocument: commitSnapshot,
         }));
       } catch (error) {
         if (isMountedRef.current && activeRequestIdRef.current === reqId) {

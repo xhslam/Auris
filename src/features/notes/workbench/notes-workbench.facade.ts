@@ -92,7 +92,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     handleCommand,
     handleGoBack,
     handleGoForward,
-    handleOpenPath,
+    handleOpenPath: openSidebarPath,
     handleSetEditorMode,
     handleSetLeftSidebarCollapsed,
     handleSetLeftSidebarMode,
@@ -111,6 +111,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   const {
     activeDocument,
     backlinks,
+    cancelPendingResume,
     clearLocalDocumentState,
     handleCopyWriteConflictDiff,
     handleKeepWriteConflict,
@@ -138,6 +139,11 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     snapshot,
     workspace,
   });
+
+  const handleOpenPath = useCallback((path: string) => {
+    cancelPendingResume();
+    openSidebarPath(path);
+  }, [cancelPendingResume, openSidebarPath]);
 
   // 关系图的全库数据是按需、临时的独立缓存，不能塞进 vaultStore 的编辑器缓存。
   // 后者会在每次 refresh 时重读所有缓存路径；若图谱加载过全库，就会让本会话

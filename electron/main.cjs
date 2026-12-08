@@ -4752,7 +4752,9 @@ function registerDesktopHandlers() {
     requireTrustedMainEvent(event);
     const vaultPath = await getVaultPath();
     if (expectedRoot !== undefined && expectedRoot !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
-    return vaultPath ? walkVaultFiles(vaultPath, { namesOnly: metadata === "names-only" }) : [];
+    return vaultPath ? walkVaultFiles(vaultPath, metadata === "daily-names"
+      ? { mode: "daily-names" }
+      : { namesOnly: metadata === "names-only" }) : [];
   });
 
   ipcMain.handle("shadowing:vault:stat-file", async (event, relativePath, expectedRoot) => {

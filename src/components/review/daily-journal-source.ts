@@ -1,5 +1,6 @@
 import { createNotesMarkdownProcessor } from "@/features/notes/markdown/notes-markdown-dialect";
 import { assertNotesMarkdownNestingSafe } from "@/features/notes/markdown/notes-markdown-nesting";
+import { mapWithConcurrency, VAULT_READ_CONCURRENCY } from "@/features/notes/vault/map-with-concurrency";
 import type { DesktopBridge } from "@/platform/desktop/desktop-bridge";
 
 type JournalVault = DesktopBridge["vault"];
@@ -37,18 +38,31 @@ export async function readDailyJournalEvaluation(vault: DailyEvaluationVault | u
 }
 
 export async function countDailyJournalDays(vault: JournalVault, today: string) {
-  const prefix = await getDailyJournalPrefix(vault);
-  if (prefix === null) return 0;
+  const directory = await vault.getDirectoryInfo();
+  if (!directory.hasVault) return 0;
+  const prefix = directory.directoryName?.toLowerCase() === "daily" ? "" : "daily/";
+  const expectedRoot = directory.vaultPath;
+  const stat = vault.statFile;
+  const files = expectedRoot && stat
+    ? await vault.listFiles(expectedRoot, "daily-names")
+    : await vault.listFiles();
 
   const days = new Set<string>();
-  for (const file of await vault.listFiles()) {
+  const missingSizes = new Map<string, string>();
+  for (const file of files) {
     if (file.isDirectory || file.size === 0 || !file.relativePath.startsWith(prefix)) continue;
     const date = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(file.relativePath.slice(prefix.length))?.[1];
     if (!date || date > today) continue;
     const timestamp = Date.parse(`${date}T00:00:00Z`);
-    if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === date) {
-      days.add(date);
-    }
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) continue;
+    if (expectedRoot && stat && file.size == null) missingSizes.set(date, file.relativePath);
+    else days.add(date);
+  }
+  if (expectedRoot && stat) {
+    // Older/unknown metadata was countable; a verified empty file is not.
+    await mapWithConcurrency(Array.from(missingSizes), VAULT_READ_CONCURRENCY, async ([date, path]) => {
+      if (!days.has(date) && (await stat(path, expectedRoot))?.size !== 0) days.add(date);
+    });
   }
   return days.size;
 }

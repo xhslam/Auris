@@ -177,6 +177,9 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   // note. Once honored, it must never win again, otherwise every later click /
   // newly created note gets yanked back to the resume note on the next render.
   const resumeConsumedRef = useRef(false);
+  const cancelPendingResume = useCallback(() => {
+    resumeConsumedRef.current = true;
+  }, []);
   const restoredRecoveryPathsRef = useRef<Set<string>>(new Set());
 
   const [liveDocuments, setLiveDocuments] = useState<LiveNoteDocuments>({});
@@ -227,7 +230,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
 
   useEffect(() => {
     const resumePath =
-      resumeNoteId &&
+      !resumeConsumedRef.current && resumeNoteId &&
       snapshot.entries.find(
         (entry) =>
           entry.kind === "file" &&
@@ -245,7 +248,12 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     );
 
     if (ensureDocuments && paths.length > 0) {
-      void ensureDocuments(paths);
+      // Don't wait for unrelated, slow recently-opened files before the user
+      // can see the currently selected note.
+      const foregroundPath = workspace.activePath ?? resumePath;
+      if (foregroundPath) void ensureDocuments([foregroundPath]);
+      const backgroundPaths = paths.filter((path) => path !== foregroundPath);
+      if (backgroundPaths.length) void ensureDocuments(backgroundPaths);
     }
   }, [
     ensureDocuments,
@@ -1421,6 +1429,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   return {
     activeDocument,
     backlinks,
+    cancelPendingResume,
     clearLocalDocumentState,
     clearPendingDerivation,
     clearPendingSave,

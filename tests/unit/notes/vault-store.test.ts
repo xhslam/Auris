@@ -93,8 +93,10 @@ describe("vault-store", () => {
     expect(tree.entries).toHaveLength(10_000);
     expect(tree.documents).toEqual([]);
     expect(client.listEntries).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+    expect(await opening).toBe(tree);
+    const firstDocument = store.loadDocuments([firstPath]);
     content.resolve("# Start");
-    expect((await opening).documents[0]).toMatchObject({ path: firstPath, mtime, rawSource: "# Start" });
+    expect((await firstDocument).documents[0]).toMatchObject({ path: firstPath, mtime, rawSource: "# Start" });
     expect(client.statEntry).toHaveBeenCalledExactlyOnceWith(firstPath, root);
     expect(client.readFile).toHaveBeenCalledExactlyOnceWith(firstPath, root);
 
