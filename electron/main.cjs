@@ -80,7 +80,7 @@ const {
   findResponsiveServerUrl,
   waitForPort,
 } = require("./utils/find-open-port.cjs");
-const { createNextServerLaunchPlan } = require("./next-server-launch.cjs");
+const { createNextServerLaunchPlan, launchRendererWithRetry } = require("./next-server-launch.cjs");
 const { createBrowserCapabilities } = require("./browser/browser-capabilities.cjs");
 const { createBrowserApprovalManager } = require("./browser/browser-approvals.cjs");
 const { createBrowserAuditLog } = require("./browser/browser-audit.cjs");
@@ -259,6 +259,10 @@ const VIDEO_LIBRARY_MANAGED_DIRS = new Set([
   "transcodes",
 ]);
 const DEV_SERVER_TIMEOUT_MS = 90_000;
+const PACKAGED_SERVER_ATTEMPT_MS = [15_000, 30_000];
+const desktopHandlersReady = Promise.withResolvers();
+void desktopHandlersReady.promise.catch(() => {});
+let desktopStartupFinished = false;
 const DEFAULT_WINDOW_HEIGHT = 900;
 const DEFAULT_WINDOW_WIDTH = 1400;
 const MAX_RICH_CLIPBOARD_HTML_BYTES = 40 * 1024 * 1024;
@@ -3558,6 +3562,13 @@ async function startNextServerInternal() {
     }
   }
 
+  const budgets = app.isPackaged && !isDevMode ? PACKAGED_SERVER_ATTEMPT_MS : [DEV_SERVER_TIMEOUT_MS];
+  return launchRendererWithRetry(launchOwnedRenderer, budgets, (error, attempt) => {
+    writeStartupLog(`startNextServer:attempt-failed attempt=${attempt} ${error?.message ?? error}`);
+  });
+}
+
+async function launchOwnedRenderer(timeoutMs) {
   const port = await findOpenPort(3000);
   const launch = createNextServerLaunchPlan({
     isDevelopment: isDevMode,
@@ -3568,11 +3579,13 @@ async function startNextServerInternal() {
     projectRoot: PROJECT_ROOT,
     resourcesPath: process.resourcesPath,
   });
-
+  const nonce = launch.type === "utility" ? crypto.randomBytes(24).toString("hex") : null;
   const childEnvironment = {
     ...process.env,
     ...launch.env,
+    ...(nonce ? { AURIS_RENDERER_STARTUP_NONCE: nonce } : {}),
   };
+  const lifetime = new AbortController();
   const startedProcess = launch.type === "utility"
     ? utilityProcess.fork(launch.modulePath, launch.args, {
       cwd: launch.cwd,
@@ -3590,38 +3603,62 @@ async function startNextServerInternal() {
   writeStartupLog(
     `startNextServer:spawned type=${launch.type} pid=${startedProcess.pid} port=${port}`,
   );
+  startedProcess.stdout?.on("data", (chunk) => writeNextProcessLog(`stdout: ${String(chunk).trimEnd()}`));
+  startedProcess.stderr?.on("data", (chunk) => writeNextProcessLog(`stderr: ${String(chunk).trimEnd()}`));
 
-  startedProcess.stdout?.on("data", (chunk) => {
-    writeNextProcessLog(`stdout: ${String(chunk).trimEnd()}`);
+  let ready = false;
+  function onFailure(reason, showAfterReady) {
+    writeStartupLog(`startNextServer:renderer-error ${reason}`);
+    lifetime.abort(new Error(`本地界面服务启动失败：${reason}。请查看 electron-next.log。`));
+    if (nextProcess !== startedProcess) return;
+    nextProcess = null;
+    nextProcessReady = false;
+    nextServerUrl = null;
+    if (ready && showAfterReady && mainWindow && !mainWindow.isDestroyed()) {
+      dialog.showErrorBox("桌面应用启动失败", reason);
+    }
+  }
+  startedProcess.once("exit", (code) => onFailure(`renderer exited (code ${code ?? "unknown"})`, Boolean(code)));
+  startedProcess.on("error", (error) => {
+    const ownsFailedAttempt = nextProcess === startedProcess && !ready;
+    onFailure(error?.message ?? String(error), true);
+    if (ownsFailedAttempt) {
+      try { startedProcess.kill(); } catch { /* Already stopped. */ }
+    }
   });
 
-  startedProcess.stderr?.on("data", (chunk) => {
-    writeNextProcessLog(`stderr: ${String(chunk).trimEnd()}`);
-  });
-
-  startedProcess.once("exit", (code) => {
-    writeStartupLog(`startNextServer:renderer-exit code=${code ?? "null"}`);
+  try {
+    await waitForPort(port, timeoutMs, {
+      signal: lifetime.signal,
+      ...(nonce ? {
+        path: "/api/desktop/renderer-ready",
+        expectedBody: crypto.createHash("sha256").update(nonce).digest("hex"),
+      } : { intervalMs: 250, requestTimeoutMs: 5000 }),
+    });
+    if (nextProcess !== startedProcess) throw new Error("Next.js renderer stopped before it became ready.");
+    nextServerUrl = `http://127.0.0.1:${port}`;
+    nextProcessReady = true;
+    ready = true;
+    writeStartupLog(`startNextServer:ready ${nextServerUrl}`);
+    return nextServerUrl;
+  } catch (error) {
     if (nextProcess === startedProcess) {
       nextProcess = null;
-      nextProcessReady = false;
-      nextServerUrl = null;
+      // Let the owned process release its port before trying a replacement.
+      // Normal boots keep the existing origin and its persisted renderer data.
+      await new Promise((resolve) => {
+        const timer = setTimeout(done, 750);
+        function done() {
+          clearTimeout(timer);
+          startedProcess.removeListener("exit", done);
+          resolve();
+        }
+        startedProcess.once("exit", done);
+        try { if (!startedProcess.kill()) done(); } catch { done(); }
+      });
     }
-    if (code && mainWindow && !mainWindow.isDestroyed()) {
-      dialog.showErrorBox(
-        "桌面应用启动失败",
-        `Next.js renderer exited early with code ${code}.`,
-      );
-    }
-  });
-
-  await waitForPort(port, DEV_SERVER_TIMEOUT_MS);
-  if (nextProcess !== startedProcess) {
-    throw new Error("Next.js renderer stopped before it became ready.");
+    throw error;
   }
-  nextServerUrl = `http://127.0.0.1:${port}`;
-  nextProcessReady = true;
-  writeStartupLog(`startNextServer:ready ${nextServerUrl}`);
-  return nextServerUrl;
 }
 
 async function startNextServer() {
@@ -3879,6 +3916,7 @@ async function ensureMainWindow() {
 }
 
 async function openMainRoute(routePath) {
+  await desktopHandlersReady.promise;
   await ensureMainWindow();
   if (!mainWindow || mainWindow.isDestroyed() || !nextServerUrl) return;
   if (process.platform === "darwin") app.focus({ steal: true });
@@ -3893,7 +3931,7 @@ async function openMainRoute(routePath) {
 }
 
 async function focusNotesForExternalMarkdown() {
-  await app.whenReady();
+  await desktopHandlersReady.promise;
   await ensureMainWindow();
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
@@ -5170,6 +5208,12 @@ async function pickSystemFile(options) {
 
 app.whenReady().then(async () => {
   writeStartupLog("app:ready");
+  // The bundled utility process needs no login-shell PATH or desktop config.
+  // Its light readiness route can run while this process prepares native IPC.
+  const rendererWarmup = app.isPackaged && !isDevMode && !process.env.SHADOWING_DESKTOP_URL
+    ? startNextServer()
+    : null;
+  void rendererWarmup?.catch(() => {});
   try {
     const fromShell = await shellPath({ platform: process.platform, env: process.env });
     if (fromShell) {
@@ -5225,7 +5269,10 @@ app.whenReady().then(async () => {
       writeStartupLog(`notes-mcp:startup-error ${error?.stack ?? error}`);
     }
   }
+  await rendererWarmup;
+  desktopHandlersReady.resolve();
   await ensureMainWindow();
+  desktopStartupFinished = true;
   initializeBrowserSubsystem(nextServerUrl);
   await browserWindowManager?.attachEmbeddedHost?.({ hostWindow: mainWindow });
   initializeNiaSubsystem();
@@ -5243,6 +5290,7 @@ app.whenReady().then(async () => {
     focusExistingWindow();
   });
 }).catch((error) => {
+  desktopHandlersReady.reject(error);
   writeStartupLog(`app:startup-error ${error?.stack ?? error}`);
   dialog.showErrorBox(
     "桌面应用启动失败",
@@ -5254,6 +5302,9 @@ app.whenReady().then(async () => {
 app.on("second-instance", (_event, commandLine, workingDirectory) => {
   writeStartupLog("app:second-instance");
   openExternalMarkdownArguments(commandLine, workingDirectory);
+  // While initial boot is in flight it owns the first window and any error.
+  // A second click must not bypass IPC registration or show a second dialog.
+  if (!desktopStartupFinished) return;
   if (!focusExistingWindow()) {
     void recoverSecondInstance({
       ensureWindow: ensureMainWindow,
