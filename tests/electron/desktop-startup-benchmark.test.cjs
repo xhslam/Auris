@@ -1,0 +1,54 @@
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { plan, parseLog, seed, summarize } = require("./desktop-startup-benchmark.cjs");
+
+test("each build gets each position once for both Vault sizes", () => {
+  const jobs = plan();
+  assert.equal(jobs.length, 18);
+  for (const files of [10, 10_000]) for (let index = 0; index < 3; index++) {
+    assert.equal(new Set([1, 2, 3].map(round =>
+      jobs.filter(j => j.round === round && j.files === files)[index].label)).size, 3);
+  }
+});
+
+test("readiness parsing requires utility spawn and a trusted loopback origin; logs are not copied", () => {
+  const t = "2026-01-01T00:00:01.100Z";
+  const rows = parseLog([`[${t}] startNextServer:spawned type=utility pid=123 port=3001`,
+    `[${t}] startNextServer:ready http://127.0.0.1:3001`,
+    `[${t}] createMainWindow:loaded http://127.0.0.1:3001/private?q=example`,
+    `[${t}] startNextServer:ready http://127.0.0.1:3001.example.com`,
+    `[${t}] app:startup-error Error: Timed out waiting for localhost:3000. C:/test-private`,
+    `[${t}] unrelated:secret`].join("\n"), Date.parse(t) - 100);
+  assert.equal(rows.length, 5); assert(rows[0].utility); assert.equal(rows[1].ms, 100);
+  assert.equal(rows[1].origin, rows[2].origin); assert.equal(rows[3].origin, undefined);
+  assert(rows[4].timedOut); assert.doesNotMatch(JSON.stringify(rows), /example|private|secret/);
+});
+
+test("median gate reports missing evidence, material regression and conflict failures", () => {
+  const rows = plan().map(r => ({ ...r, pass: true, visibleMs: 1200, interactiveMs: 3000 }));
+  const conflict = { ...rows[2], conflict: true };
+  assert.deepEqual(summarize([...rows, conflict]).problems, []);
+  rows.filter(r => r.label === "candidate" && r.files === 10).forEach(r => r.interactiveMs = 8000);
+  rows[0].pass = false;
+  const errors = summarize(rows).problems;
+  assert(errors.some(e => e.includes("insufficient")));
+  assert(errors.some(e => e.includes("occupied-port")));
+  rows[0].pass = true;
+  assert(summarize(rows).problems.some(e => e.includes("interactiveMs regressed")));
+});
+
+test("fixtures use a fresh Vault with exactly the requested number of synthetic notes", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "auris-harness-test-"));
+  try {
+    const { env, userData } = await seed(root, 27);
+    const config = JSON.parse(await fs.readFile(path.join(userData, "shadowing-desktop-config.json"), "utf8"));
+    const paths = await fs.readdir(config.vaultPath, { recursive: true });
+    assert.equal(paths.filter(p => p.endsWith(".md")).length, 27);
+    assert.equal(config.vaultPath, path.join(root, "vault")); assert.equal(env.AURIS_PACKAGED_SMOKE_USER_DATA, userData);
+    assert.equal(env.SHADOWING_DESKTOP_URL, undefined); assert.equal(env.GH_TOKEN, undefined);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

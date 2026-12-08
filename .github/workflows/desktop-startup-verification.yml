@@ -1,0 +1,83 @@
+name: Windows packaged startup verification
+
+on:
+  push:
+    branches: [fix/windows-startup-readiness]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-startup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare-packaged-startup:
+    runs-on: windows-latest
+    timeout-minutes: 95
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Startup proof, port selection and second-instance recovery unit checks
+        run: npm test -- tests/unit/electron/renderer-readiness.test.ts tests/unit/electron/find-open-port.test.ts tests/unit/electron/second-instance-recovery.test.ts
+      - name: Validate benchmark accounting and isolation
+        run: node --test tests/electron/desktop-startup-benchmark.test.cjs
+      - name: Build packaged candidate, without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build
+          npm run desktop:assemble:win
+          npx --no-install electron-builder --win --x64 --dir --config.npmRebuild=false --publish never
+      - name: Download published baselines and verify SHA-256
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baselines = Join-Path $env:RUNNER_TEMP 'auris-startup-baselines'
+          $evidence = New-Item -Path 'startup-verify-evidence' -ItemType Directory -Force
+          $provenance = @()
+          foreach ($patch in '51','52') {
+            $tag = "v1.0.$patch"
+            $dir = New-Item -Path (Join-Path $baselines $tag) -ItemType Directory -Force
+            $assetName = "Auris-1.0.$patch-win-x64.zip"
+            $metadata = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $metadata.tag_name -cne $tag -or $metadata.draft) { throw "Invalid release $tag" }
+            $asset = @($metadata.assets | Where-Object name -CEQ $assetName)
+            if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Missing SHA-256 for $assetName" }
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $assetName --dir $dir.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Could not download $assetName" }
+            $zip = Join-Path $dir.FullName $assetName
+            $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+            if ("sha256:$sha" -cne $asset[0].digest) { throw "SHA-256 mismatch: $assetName" }
+            7z x $zip "-o$($dir.FullName)" -bso0 -bsp0 -y
+            if ($LASTEXITCODE -ne 0) { throw "Could not extract $assetName" }
+            $exe = (Resolve-Path (Join-Path $dir.FullName 'Auris.exe')).Path
+            "AURIS_EXE_${patch}=$exe" >> $env:GITHUB_ENV
+            $provenance += @{ tag=$tag; name=$assetName; sha256=$sha; id=$asset[0].id }
+          }
+          $candidate = (Resolve-Path 'release/win-unpacked/Auris.exe').Path
+          "AURIS_EXE_CANDIDATE=$candidate" >> $env:GITHUB_ENV
+          $provenance | ConvertTo-Json | Set-Content (Join-Path $evidence.FullName 'release-assets.json')
+      - name: Compare three versions on the same runner and exercise occupied port
+        run: node tests/electron/desktop-startup-benchmark.cjs
+      - name: Upload synthetic measurements only (no installers or user data)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packaged-startup
+          path: |
+            startup-verify-evidence/results.json
+            startup-verify-evidence/release-assets.json
+          if-no-files-found: warn
+          retention-days: 7
