@@ -1,7 +1,7 @@
 name: Vault save verification
 on:
   push:
-    branches: [fix/vault-cold-loading, perf/vault-cold-interactivity]
+    branches: [fix/vault-cold-loading, perf/vault-cold-interactivity, fix/windows-startup-readiness]
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
