@@ -110,3 +110,13 @@ root's exact saved active path. This path may be statted and read in parallel
 with the names-only walk. It cannot serve as an authoritative file list, bypass
 draft recovery, restore a hidden path, or commit after its root or listing
 wins the race. The standard write-conflict-safe persistence is unchanged.
+
+The packaged same-run reopen comparison for `fbadbd9` verified the right
+non-default file, trusted input and disk writes in all eight samples. Its
+candidate median was 4.282 s vs 4.332 s for v1.0.52, and none of the four
+candidate runs met the 3.000 s process-to-edit target. First route frame
+and first rendered note are distinct. Do not attribute that whole gap to
+disk scanning. Follow-up diagnostics use additional launches so the timed
+gate is not distorted by logging or interception. Notes loads the optional
+export and split-preview renderers only after those actions are requested;
+the edit path still uses the same document persistence.

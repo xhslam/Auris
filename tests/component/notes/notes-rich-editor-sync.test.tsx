@@ -86,7 +86,7 @@ describe("NotesRichEditorPane sync", () => {
     dispatch.mockRestore();
   });
 
-  it("opens structured files as editable raw source with a parsed preview", () => {
+  it("opens structured files as editable raw source with a parsed preview", async () => {
     const onDocumentChange = vi.fn();
     const document = {
       ...createDocument('{\r\n  "lesson":"Grammar",\r\n  "score":92\r\n}'),
@@ -110,7 +110,8 @@ describe("NotesRichEditorPane sync", () => {
     );
 
     expect(screen.getByTestId("notes-markdown-split")).toBeInTheDocument();
-    expect(screen.getByText("Grammar")).toBeInTheDocument();
+    expect(screen.getByTestId("notes-codemirror-host")).toBeInTheDocument();
+    expect(await screen.findByText("Grammar")).toBeInTheDocument();
     expect(screen.queryByLabelText("Note title")).not.toBeInTheDocument();
 
     const host = screen.getByTestId("notes-codemirror-host") as HTMLDivElement & {
@@ -129,7 +130,7 @@ describe("NotesRichEditorPane sync", () => {
     );
   });
 
-  it("renders editable Markdown beside a WeChat preview that updates in the same edit turn", () => {
+  it("renders editable Markdown beside a WeChat preview that updates in the same edit turn", async () => {
     const rawSource = "# Daily Review\n\nBody";
     const onDocumentChange = vi.fn();
 
@@ -143,8 +144,8 @@ describe("NotesRichEditorPane sync", () => {
     );
 
     expect(screen.getByTestId("notes-markdown-split")).toBeInTheDocument();
-    const preview = screen.getByTestId("notes-wechat-preview");
     expect(screen.getByTestId("notes-codemirror-host")).toBeInTheDocument();
+    const preview = await screen.findByTestId("notes-wechat-preview");
     expect(within(preview).getByText("微信公众号预览")).toBeInTheDocument();
     expect(within(preview).getByRole("button", { name: "复制到公众号" })).toBeInTheDocument();
     expect(within(preview).getByRole("heading", { name: "Daily Review" })).toBeInTheDocument();
@@ -204,7 +205,7 @@ describe("NotesRichEditorPane sync", () => {
       />,
     );
 
-    const preview = screen.getByTestId("notes-wechat-preview");
+    const preview = await screen.findByTestId("notes-wechat-preview");
     expect(within(preview).getByText("SECOND_ONLY")).toBeInTheDocument();
     expect(within(preview).queryByText("FIRST_ONLY")).not.toBeInTheDocument();
     fireEvent.click(within(preview).getByRole("button", { name: "复制到公众号" }));
@@ -236,8 +237,7 @@ describe("NotesRichEditorPane sync", () => {
       />,
     );
 
-    const previewContent = screen
-      .getByTestId("notes-wechat-preview")
+    const previewContent = (await screen.findByTestId("notes-wechat-preview"))
       .querySelector<HTMLElement>('[data-auris-wechat-content="true"]');
     expect(previewContent).not.toBeNull();
     const expectedHtml = previewContent?.outerHTML;

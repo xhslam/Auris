@@ -11,7 +11,6 @@ import {
   mapWithConcurrency,
 } from "@/features/notes/vault/map-with-concurrency";
 import { loadCjkFormattingSettings } from "@/features/notes/formatting/cjk-formatting-store";
-import { buildNoteHtmlExport } from "@/features/notes/export/note-export";
 import { buildLearningPanelModel } from "@/features/notes/integrations/learning-panel-model";
 import { setNoteTags } from "@/features/notes/documents/note-tags";
 import { slugifyNoteFileName } from "@/features/notes/documents/rename-note-plan";
@@ -102,7 +101,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     isCommandPaletteOpen,
     learningQuery,
     searchQuery,
-    restoredPath,
+    getVerifiedRestoredPath,
     setCommandPaletteOpen,
     setEditorActiveLine,
     setLearningQuery,
@@ -143,9 +142,10 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   });
 
   useEffect(() => {
+    const restoredPath = getVerifiedRestoredPath();
     if (options?.resumeNoteId || !restoredPath || !directoryInfo?.vaultPath) return;
     void restoreStartupDocument(restoredPath, directoryInfo.vaultPath);
-  }, [directoryInfo?.vaultPath, options?.resumeNoteId, restoredPath, restoreStartupDocument]);
+  }, [directoryInfo?.vaultPath, getVerifiedRestoredPath, options?.resumeNoteId, restoreStartupDocument]);
 
   const handleOpenPath = useCallback((path: string) => {
     cancelPendingResume();
@@ -503,6 +503,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
 
     try {
       const exportService = getFileExportService();
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeDocument);
       const baseName = sanitizeNoteFileName(activeDocument.basename || "note");
 
@@ -526,6 +527,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
 
     try {
       const exportService = getFileExportService();
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeDocument);
       const baseName = sanitizeNoteFileName(activeDocument.basename || "note");
 

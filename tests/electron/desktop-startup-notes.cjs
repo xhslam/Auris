@@ -10,6 +10,7 @@ const { execFileSync } = require("node:child_process");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { seed, parseLog } = require("./desktop-startup-benchmark.cjs");
 const { runRestore, restoreSummary } = require("./desktop-startup-notes-restore.cjs");
+const { watchNative, watchRenderer, phases } = require("./desktop-startup-notes-phases.cjs");
 
 const NOTES = [
   { which: "first", name: "000-first.md", seed: "Auris synthetic first body", insert: " AURIS_FIRST_EDIT_74c" },
@@ -93,7 +94,7 @@ function times(start, marks, saved) {
     secondInputToDiskMs: diff(saved.second, marks.secondInput), firstAutoOpened: marks.firstBody < marks.firstSelect };
 }
 
-async function runSample(exe, version, job, f) {
+async function runSample(exe, version, job, f, diagnostic = false) {
   const row = { ...job, passed: false }, start = Date.now(), left = () => Math.max(1, 120_000 - (Date.now() - start));
   let phase = "launch", app;
   const fail = (error) => {
@@ -108,6 +109,11 @@ async function runSample(exe, version, job, f) {
     await page.waitForURL(u => u.protocol === "http:" && u.hostname === "127.0.0.1" && u.pathname === "/", { waitUntil: "commit", timeout: left() });
     const origin = new URL(page.url()).origin;
     await page.evaluate(observe, NOTES); // idempotent catch-up for an already existing page
+    if (diagnostic) {
+      await app.context().addInitScript(watchRenderer);
+      await page.evaluate(watchRenderer);
+      row.nativeProbeAvailable = await app.evaluate(watchNative, f.userData);
+    }
     phase = "trusted Notes navigation";
     await page.getByRole("link", { name: "本地笔记", exact: true }).click({ timeout: left() });
     await page.waitForURL(u => u.origin === origin && u.pathname === "/notes", { waitUntil: "commit", timeout: left() });
@@ -155,6 +161,11 @@ async function runSample(exe, version, job, f) {
     assert(log.some(m => m.event === "startNextServer:spawned" && m.utility));
     assert(log.some(m => m.event === "startNextServer:ready" && m.origin === origin));
     Object.assign(row, times(start, await page.evaluate(() => window.__aurisNotesBench), saved));
+    if (diagnostic) {
+      const trace = await page.evaluate(() => window.__aurisNotePhases?.());
+      const ipc = await app.evaluate(() => globalThis.__aurisNotesDiagnosticNative);
+      row.phases = trace && ipc ? phases(trace, ipc) : { available:false, reason:"probe unavailable" };
+    }
     row.appVersion = native[1]; row.passed = true;
   } catch (error) { fail(error); }
   finally {
@@ -219,6 +230,24 @@ async function main() {
       report.restoreRows.push(row); await save(); console.log("restored", JSON.stringify(row));
     }
     report.restore = restoreSummary(report.restoreRows); await save(); console.table(report.restore.summary);
+    // Separate instrumented launches so the established eight cold and eight
+    // reopened tests have no extra IPC wrappers, tracing waits or prefetch time.
+    report.routeDiagnostics = []; report.restoreDiagnostics = [];
+    for (const label of versions) {
+      // Even diagnostic fixture construction happens only AFTER all 16 formal samples.
+      const job = {label,round:0}, f = await fixture(path.join(root,"diagnostic-"+label));
+      const predecessor = await runSample(...options[label],job,f,true);
+      const safeRow = r => ({label, passed:r.passed, ...(r.initialRoute ? {initialRoute:r.initialRoute} : {}),
+        ...(r.passed && r.phases ? {phases:r.phases} : {unavailable:r.failedAt || "unavailable"})});
+      report.routeDiagnostics.push(safeRow(predecessor)); await save();
+      console.log("phases",JSON.stringify(safeRow(predecessor)));
+      // Real UI selected and saved the nondefault note above. Launch a separate real process,
+      // preserve natural direct versus Home fallback, type/save without selecting a tree row.
+      const reopened = predecessor.passed ? await runRestore(...options[label],job,f,true) :
+        {passed:false,failedAt:"unverified diagnostic predecessor"};
+      report.restoreDiagnostics.push(safeRow(reopened)); await save();
+      console.log("restore-phases",JSON.stringify(safeRow(reopened)));
+    }
     const allProblems = [...report.problems, ...report.restore.problems];
     if (allProblems.length) throw new Error(allProblems.join("; "));
   } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }

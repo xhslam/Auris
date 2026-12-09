@@ -60,10 +60,11 @@ function restoreTiming(start, initial, m, saved) {
     treeSeenBeforeBody: Number.isFinite(m.tree) && m.tree <= m.body, defaultFlashed: Boolean(m.flashedDefault) };
 }
 
-async function runRestore(exe, version, job, f) {
+async function runRestore(exe, version, job, f, diagnostic = false) {
   const row = { ...job, passed: false }, first = path.join(f.group, "000-first.md"), target = path.join(f.group, "001-second.md");
   const key = "__aurisRestoreBench_" + randomUUID(), inserted = " AURIS_RESUME_" + randomUUID();
-  let app, phase = "verify prior UI save", page;
+  const traceKey = key + "_phases";
+  let app, phase = "verify prior UI save", page, tracing, nativeProbe;
   try {
     // The predecessor selected, edited, and saved the second (nondefault) file using the real app.
     // No storage or preferences are injected to manufacture a successful restore.
@@ -73,17 +74,32 @@ async function runRestore(exe, version, job, f) {
     phase = "launch";
     const start = Date.now(), left = () => Math.max(1, 60_000 - (Date.now()-start));
     app = await require("playwright")._electron.launch({ executablePath: exe, cwd: f.root, env: f.env, args: [`--user-data-dir=${f.userData}`], timeout: left() });
-    await app.context().addInitScript(observeRestore, { key, inserted });
+    if (diagnostic) {
+      tracing = require("./desktop-startup-notes-restore-phases.cjs");
+      nativeProbe = require("./desktop-startup-notes-phases.cjs").watchNative;
+      await Promise.all([
+        app.context().addInitScript(observeRestore, { key, inserted }),
+        app.context().addInitScript(tracing.watchRestoreRenderer, { key:traceKey, source:"document-start" }),
+        app.evaluate(nativeProbe, f.userData).catch(() => false),
+      ]);
+    } else {
+      await app.context().addInitScript(observeRestore, { key, inserted });
+    }
     page = await app.firstWindow({ timeout: left() });
     await page.waitForURL(u => u.protocol === "http:" && u.hostname === "127.0.0.1" && (u.pathname === "/" || u.pathname === "/notes"),
       { waitUntil: "commit", timeout: left() });
     const u = new URL(page.url()); row.initialRoute = u.pathname;
     await page.evaluate(observeRestore, { key, inserted });
+    if (diagnostic) await Promise.all([
+      page.evaluate(tracing.watchRestoreRenderer, { key:traceKey, source:"late-attach" }),
+      app.evaluate(nativeProbe, f.userData).catch(() => false),
+    ]);
     if (u.pathname === "/") {
       phase = "Home to Notes real navigation";
       await page.getByRole("link", { name: "本地笔记", exact: true }).click({ timeout: left() });
       await page.waitForURL(v => v.origin === u.origin && v.pathname === "/notes", { waitUntil: "commit", timeout: left() });
       await page.evaluate(observeRestore, { key, inserted });
+      if (diagnostic) await page.evaluate(tracing.watchRestoreRenderer, { key:traceKey, source:"late-attach" });
     }
     phase = "restored nondefault saved body without tree interaction";
     await page.waitForFunction(k => Boolean(window[k]?.body), key, { polling: "raf", timeout: left() });
@@ -107,6 +123,13 @@ async function runRestore(exe, version, job, f) {
     const recent = parseLog(await fs.readFile(path.join(f.userData, "electron-startup.log"), "utf8"), start).filter(e => e.ms >= 0);
     assert(recent.some(e => e.event === "startNextServer:spawned" && e.utility) && recent.some(e => e.event === "startNextServer:ready" && e.origin === u.origin));
     Object.assign(row, restoreTiming(start, u.pathname, m, saved)); row.passed = true;
+    if (diagnostic) {
+      const [r, n] = await Promise.all([
+        page.evaluate(k => window[k]?.(),traceKey),
+        app.evaluate(() => globalThis.__aurisNotesDiagnosticNative),
+      ]);
+      row.phases = tracing.restorePhases(start,m,r,n,recent);
+    }
   } catch (e) {
     row.failedAt = phase; row.error = String(e.message || e).split(/\r?\n/)[0].replaceAll(f.root, "<fixture>").slice(0, 180);
   } finally {

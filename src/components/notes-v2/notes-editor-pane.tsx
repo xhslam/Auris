@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,8 +21,6 @@ import {
 } from "@/components/notes-v2/notes-editor-context-menu";
 import { NotesRichEditorPane } from "@/components/notes-v2/notes-rich-editor-pane";
 import { useNotesScrollMemory } from "@/components/notes-v2/use-notes-scroll-memory";
-import { NotesWechatPreview } from "@/components/notes-v2/notes-wechat-preview";
-import { StructuredDataPreview } from "@/components/notes-v2/structured-data-preview";
 import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
 import {
@@ -63,6 +63,15 @@ import type { StructuredDataFormat } from "@/features/notes/formats/structured-d
 
 import { useNotesImagePath } from "./use-notes-image-path";
 import { saveNotesImageAttachment } from "@/features/notes/editor/notes-image-insertion";
+
+// Neither parser is needed to type into the initial editor. Pull these
+// chunks only when the user selects the corresponding split preview.
+const NotesWechatPreview = lazy(async () => ({
+  default: (await import("./notes-wechat-preview")).NotesWechatPreview,
+}));
+const StructuredDataPreview = lazy(async () => ({
+  default: (await import("./structured-data-preview")).StructuredDataPreview,
+}));
 
 type NotesEditorHostElement = HTMLDivElement & {
   __notesEditorView?: EditorView;
@@ -926,19 +935,21 @@ export function NotesEditorPane({
             className="notes-v2__markdown-split-preview"
             ref={splitPreviewRef}
           >
-            {isStructured ? (
-              <StructuredDataPreview
-                format={format.id as StructuredDataFormat}
-                path={document.path}
-                source={document.rawSource}
-              />
-            ) : (
-              <NotesWechatPreview
-                markdown={splitPreviewSource}
-                notePath={document.path}
-                resolveImageSource={resolveWechatImageSource}
-              />
-            )}
+            <Suspense fallback={<p role="status">{NOTES_UI_COPY.banners.loading}</p>}>
+              {isStructured ? (
+                <StructuredDataPreview
+                  format={format.id as StructuredDataFormat}
+                  path={document.path}
+                  source={document.rawSource}
+                />
+              ) : (
+                <NotesWechatPreview
+                  markdown={splitPreviewSource}
+                  notePath={document.path}
+                  resolveImageSource={resolveWechatImageSource}
+                />
+              )}
+            </Suspense>
           </div>
         </div>
       ) : (

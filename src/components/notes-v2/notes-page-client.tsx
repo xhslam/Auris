@@ -12,7 +12,6 @@ import {
 import { setNoteTags } from "@/features/notes/documents/note-tags";
 import { formatMarkdownChecked } from "@/features/notes/formatting/cjk-formatter";
 import { loadCjkFormattingSettings } from "@/features/notes/formatting/cjk-formatting-store";
-import { buildNoteHtmlExport } from "@/features/notes/export/note-export";
 import { sanitizeNoteFileName } from "@/features/notes/note-model";
 import type { DesktopExternalMarkdownFile } from "@/platform/desktop/desktop-bridge";
 import { getDesktopBridge } from "@/platform/desktop/desktop-runtime";
@@ -600,6 +599,7 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
       return;
     }
     try {
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeExternalDocument);
       const baseName = sanitizeNoteFileName(activeExternalDocument.basename || "note");
       await getFileExportService().exportText(`${baseName}.html`, html, "text/html;charset=utf-8");
@@ -614,6 +614,7 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
       return;
     }
     try {
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeExternalDocument);
       const baseName = sanitizeNoteFileName(activeExternalDocument.basename || "note");
       await getFileExportService().exportPdf(`${baseName}.pdf`, html);

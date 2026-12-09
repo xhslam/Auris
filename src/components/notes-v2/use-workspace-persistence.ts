@@ -77,9 +77,12 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
     };
   }, [vaultKey, vaultRoot]);
 
-  const restoredPath = scopedRestoration?.root === vaultRoot &&
-    scopedRestoration.path === workspace.activePath &&
-    sessionRef.current.vaultKey === vaultKey && sessionRef.current.hydrated
-    ? scopedRestoration.path : null;
-  return [workspace, setWorkspace, restoredPath] as const;
+  const getVerifiedRestoredPath = useCallback(() => {
+    const session = sessionRef.current;
+    if (session.vaultKey !== vaultKey || !session.hydrated ||
+        scopedRestoration?.root !== vaultRoot ||
+        scopedRestoration.path !== session.workspace.activePath) return null;
+    return scopedRestoration.path;
+  }, [scopedRestoration, vaultKey, vaultRoot]);
+  return [workspace, setWorkspace, getVerifiedRestoredPath] as const;
 }

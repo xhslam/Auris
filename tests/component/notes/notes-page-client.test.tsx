@@ -340,6 +340,30 @@ describe("NotesPageClient", () => {
     expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Early edit.");
   });
 
+  it("exports the active note to HTML and PDF after the lazy renderer loads", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh();
+    const exportText = vi.fn(async () => ({ path: "C:/Downloads/rhythm-drill.html" }));
+    const exportPdf = vi.fn(async () => ({ path: "C:/Downloads/rhythm-drill.pdf" }));
+    desktopBridge.downloads.exportText = exportText;
+    desktopBridge.downloads.exportPdf = exportPdf;
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId="notes/rhythm-drill.md" />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+    });
+    for (const name of [NOTES_UI_COPY.headerActions.exportHtml, NOTES_UI_COPY.headerActions.exportPdf]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+        await vi.dynamicImportSettled();
+      });
+    }
+    const html = expect.stringContaining("Repeat the rhythm phrase");
+    expect(exportText).toHaveBeenCalledExactlyOnceWith("rhythm-drill.html", html, "text/html;charset=utf-8");
+    expect(exportPdf).toHaveBeenCalledExactlyOnceWith("rhythm-drill.pdf", html, undefined);
+  });
+
   it("renders the Vault explorer while its first note is still reading", async () => {
     const desktopBridge = createDesktopBridgeWithDelayedRefresh();
     const first = Promise.withResolvers<string>();
