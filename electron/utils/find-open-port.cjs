@@ -23,13 +23,17 @@ function tryListen(port) {
   });
 }
 
-async function findOpenPort(preferredPort = 3000, attempts = 20) {
+async function findOpenPort(preferredPort = 3000, attempts = 20, signal) {
   for (let offset = 0; offset < attempts; offset += 1) {
+    signal?.throwIfAborted();
     const candidatePort = preferredPort + offset;
 
     try {
-      return await tryListen(candidatePort);
+      const port = await tryListen(candidatePort);
+      signal?.throwIfAborted();
+      return port;
     } catch {
+      signal?.throwIfAborted();
       continue;
     }
   }
@@ -37,9 +41,9 @@ async function findOpenPort(preferredPort = 3000, attempts = 20) {
   throw new Error("Unable to find an open localhost port for the desktop app.");
 }
 
-function requestHttp(url, timeoutMs = 1000) {
+function requestHttp(url, timeoutMs = 1000, signal) {
   return new Promise((resolve, reject) => {
-    const req = http.get(url, (res) => {
+    const req = http.get(url, { signal }, (res) => {
       let body = "";
 
       res.setEncoding("utf8");
@@ -68,17 +72,21 @@ async function findResponsiveServerUrl(
   {
     path = "/",
     timeoutMs = 1000,
+    signal,
     validateResponse = (response) => response.statusCode >= 200 && response.statusCode < 500,
   } = {},
 ) {
   for (const port of ports) {
+    signal?.throwIfAborted();
     try {
-      const response = await requestHttp(`http://127.0.0.1:${port}${path}`, timeoutMs);
+      const response = await requestHttp(`http://127.0.0.1:${port}${path}`, timeoutMs, signal);
+      signal?.throwIfAborted();
 
       if (validateResponse(response)) {
         return `http://127.0.0.1:${port}`;
       }
     } catch {
+      signal?.throwIfAborted();
       continue;
     }
   }

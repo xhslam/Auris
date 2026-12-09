@@ -2,7 +2,9 @@
 
 import { useEffect } from "react";
 
-export const DESKTOP_ROUTE_PREFETCH_DELAY_MS = 400;
+// Sidebar hover/focus still prefetches immediately. Speculative route warming
+// must not contend with the current surface's first load and interaction.
+export const DESKTOP_ROUTE_PREFETCH_DELAY_MS = 1500;
 export const DESKTOP_ROUTE_PREFETCH_STAGGER_MS = 160;
 export const DEFAULT_DESKTOP_ROUTE_PREFETCHES = [
   "/notes",

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { CheckIcon, SearchIcon } from "@/components/auris-ui/auris-icons";
+import { getNotesStorage } from "@/platform/notes/get-notes-storage";
 import type { NotesStorage, NotePageSummary } from "@/features/notes/note-types";
 import "./note-review.css";
 
@@ -13,17 +14,18 @@ export type NotePickerItem = {
 
 export type NotePickerModalProps = {
   existingNoteIds: Set<string>;
-  notesStorage: NotesStorage | null;
+  notesStorage?: NotesStorage | null;
   onCancel: () => void;
   onConfirm: (selectedNotes: NotePickerItem[]) => void;
 };
 
 export function NotePickerModal({
   existingNoteIds,
-  notesStorage,
+  notesStorage: storageOverride,
   onCancel,
   onConfirm,
 }: NotePickerModalProps) {
+  const notesStorage = useMemo(() => storageOverride === undefined ? getNotesStorage() : storageOverride, [storageOverride]);
   const [notes, setNotes] = useState<NotePageSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");

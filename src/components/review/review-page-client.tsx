@@ -23,7 +23,6 @@ import {
 } from "@/features/output-review/output-review-model";
 import { readOutputReviewState, OUTPUT_REVIEW_STORAGE_EVENT, OUTPUT_REVIEW_STORAGE_KEY } from "@/features/output-review/output-review-storage";
 import { readReviewMcpState, persistReviewMcpState } from "@/features/output-review/review-mcp-handler";
-import { getNotesStorage } from "@/platform/notes/get-notes-storage";
 import {
   addNotesToReview,
   deleteNoteReviewItem,
@@ -99,7 +98,6 @@ export function ReviewPageClient({
 
   const [noteState, setNoteState] = useState<NoteReviewState>(() => ({ version: 1, items: [] }));
   const [notePickerOpen, setNotePickerOpen] = useState(false);
-  const notesStorage = useMemo(() => getNotesStorage(), []);
 
   useEffect(() => {
     setState(refreshReviewStatuses(readOutputReviewState(window.localStorage), today));
@@ -365,7 +363,6 @@ export function ReviewPageClient({
                 />
               : view === "reading" ? <ReadingBookReview onGoToToday={() => navigate("today")} onNotice={setNotice} />
               : view === "notes" ? <NotesReviewView
-                  notesStorage={notesStorage}
                   onDelete={handleDeleteNoteReview}
                   onOpenPicker={() => setNotePickerOpen(true)}
                   onPromoteToSpaced={handlePromoteNoteToSpaced}
@@ -428,7 +425,6 @@ export function ReviewPageClient({
         {notePickerOpen ? (
           <NotePickerModal
             existingNoteIds={new Set(noteState.items.map((i) => i.noteId))}
-            notesStorage={notesStorage}
             onCancel={() => setNotePickerOpen(false)}
             onConfirm={(selectedNotes) => {
               const next = addNotesToReview(noteState, selectedNotes, today);

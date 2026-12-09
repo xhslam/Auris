@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { PlusIcon, SearchIcon } from "@/components/auris-ui/auris-icons";
 import { NoteReviewCard } from "./note-review-card";
 import { getTodayPendingNotes, type NoteReviewItem, type NoteReviewState, type NoteReviewStatus } from "@/features/note-review/note-review-model";
+import { getNotesStorage } from "@/platform/notes/get-notes-storage";
 import type { NotesStorage } from "@/features/notes/note-types";
 import "./note-review.css";
 
@@ -12,7 +13,7 @@ type FilterType = "all" | "today_pending" | "reviewed" | "spaced";
 export type NotesReviewViewProps = {
   state: NoteReviewState;
   today: string;
-  notesStorage: NotesStorage | null;
+  notesStorage?: NotesStorage | null;
   onOpenPicker: () => void;
   onStatusChange: (itemId: string, status: NoteReviewStatus) => void;
   onPromoteToSpaced: (item: NoteReviewItem) => void;
@@ -23,13 +24,14 @@ export type NotesReviewViewProps = {
 export function NotesReviewView({
   state,
   today,
-  notesStorage,
+  notesStorage: storageOverride,
   onOpenPicker,
   onStatusChange,
   onPromoteToSpaced,
   onRemoveFromToday,
   onDelete,
 }: NotesReviewViewProps) {
+  const notesStorage = useMemo(() => storageOverride === undefined ? getNotesStorage() : storageOverride, [storageOverride]);
   const [filter, setFilter] = useState<FilterType>("all");
   const [search, setSearch] = useState("");
 
