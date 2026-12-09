@@ -235,6 +235,21 @@ async function main() {
     await expect(tree.getByRole("button", { name: path.basename(afterRename) })).toBeVisible({ timeout: 25_000 });
     await expect(tree.getByRole("button", { name: path.basename(beforeRename) })).toHaveCount(0);
     evidence.checks.push("External rename reconciled the file tree");
+
+    const conflictDialog = page.getByRole("dialog", { name: "外部编辑器冲突" });
+    await expect(conflictDialog).toHaveCount(0);
+    await editor.locator("p").last().click();
+    await editor.press("End");
+    await page.keyboard.insertText(" local-unsaved-before-conflict");
+    await expect(editor).toContainText("local-unsaved-before-conflict");
+    const oldDisk = await fsp.readFile(fixture, "utf8");
+    assert.ok(!oldDisk.includes("local-unsaved-before-conflict"), "local fixture edit was already saved");
+    const competingDisk = oldDisk + "\nexternal-dirty-conflict-marker\n";
+    await fsp.writeFile(fixture, competingDisk);
+    await expect(conflictDialog).toBeVisible({ timeout: 15_000 });
+    await expect(editor).toContainText("local-unsaved-before-conflict");
+    assert.equal(await fsp.readFile(fixture, "utf8"), competingDisk);
+    evidence.checks.push("Real external write to a dirty note showed a conflict and left both versions intact");
     evidence.status = "passed";
   } catch (error) {
     evidence.status = "failed";

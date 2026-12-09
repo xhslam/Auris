@@ -981,6 +981,65 @@ describe("NotesPageClient", () => {
     );
   });
 
+  it("does not open a conflict from a stale watcher snapshot if a scoped disk reread matches", async () => {
+    const path = "notes/rhythm-drill.md";
+    const original = "# Rhythm Drill\n\nOriginal body on disk.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([[path, original]]);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId={path} />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+
+    const host = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+    const view = host.__notesRichEditorView!;
+    await act(async () => {
+      view.dispatch(view.state.tr.insertText(" Local draft.", view.state.doc.content.size - 1));
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    vi.mocked(desktopBridge.vault.readFile).mockResolvedValueOnce("# Older watcher snapshot\n");
+    await act(async () => {
+      desktopBridge.writeExternalFile("notes/added.md", "# Unrelated existing file\n");
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(screen.queryByRole("dialog", { name: NOTES_UI_COPY.dialogs.externalEditorConflict.title })).not.toBeInTheDocument();
+    expect(host).toHaveTextContent("Local draft.");
+    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
+
+    // The same watcher can report a real change. The targeted recheck must
+    // not turn the race fix into permission to overwrite either version.
+    await act(async () => {
+      desktopBridge.writeExternalFile(path, "# External contents\n");
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole("dialog", { name: NOTES_UI_COPY.dialogs.externalEditorConflict.title })).toBeVisible();
+    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
+  });
+
+  it("does not replay an older recovery draft over an already edited note after a listing update", async () => {
+    const root = "C:/vault";
+    const path = "notes/rhythm-drill.md";
+    const original = "# Rhythm Drill\n\nOriginal body on disk.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([[path, original]]);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId={path} />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+    const host = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+    const view = host.__notesRichEditorView!;
+    await act(async () => {
+      view.dispatch(view.state.tr.insertText(" The newest edit.", view.state.doc.content.size - 1));
+      await vi.advanceTimersByTimeAsync(180);
+      await captureNotesRecoveryDraft({
+        path, vaultRoot: root, baseRawSource: original, rawSource: "# Older captured recovery body\n",
+      });
+      desktopBridge.writeExternalFile("notes/added.md", "# Listing changed\n");
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(host).toHaveTextContent("The newest edit.");
+    expect(host).not.toHaveTextContent("Older captured recovery body");
+    expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
+  });
+
   it("shows a write conflict when a dirty note changes externally", async () => {
     const desktopBridge = createDesktopBridgeWithDelayedRefresh();
     getDesktopBridgeMock.mockReturnValue(desktopBridge);
@@ -1016,6 +1075,10 @@ describe("NotesPageClient", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    // The watcher is a hint; the dialog must wait for the scoped disk read.
+    expect(screen.queryByRole("dialog", { name: NOTES_UI_COPY.dialogs.externalEditorConflict.title })).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 
     expect(
       screen.getByRole("dialog", {

@@ -122,7 +122,9 @@ async function runRestore(exe, version, job, f, diagnostic = false) {
     assert(pkg[0] && pkg[1] === version && path.resolve(pkg[2]).toLowerCase() === path.resolve(f.userData).toLowerCase(), "Not the expected isolated package");
     const recent = parseLog(await fs.readFile(path.join(f.userData, "electron-startup.log"), "utf8"), start).filter(e => e.ms >= 0);
     assert(recent.some(e => e.event === "startNextServer:spawned" && e.utility) && recent.some(e => e.event === "startNextServer:ready" && e.origin === u.origin));
-    Object.assign(row, restoreTiming(start, u.pathname, m, saved)); row.passed = true;
+    Object.assign(row, restoreTiming(start, u.pathname, m, saved));
+    row.restoredBodyToTrustedInputMs = Math.round(m.input - m.body);
+    row.passed = true;
     if (diagnostic) {
       const [r, n] = await Promise.all([
         page.evaluate(k => window[k]?.(),traceKey),
@@ -143,10 +145,10 @@ async function runRestore(exe, version, job, f, diagnostic = false) {
   }
   return row;
 }
-function restoreSummary(rows) {
+function restoreSummary(rows, labels = ["v1.0.52", "candidate"]) {
   const problems = [], summary = {}, targetMs = 3000;
   const median = xs => { const x = [...xs].sort((a,b) => a-b); return x.length ? (x[(x.length-1)>>1] + x[x.length>>1]) / 2 : null; };
-  for (const label of ["v1.0.52", "candidate"]) {
+  for (const label of labels) {
     const group = rows.filter(r => r.label === label && r.passed), home = group.filter(r => r.initialRoute === "/");
     if (group.length !== 4) problems.push(`${label}: ${group.length}/4 real restores verified`);
     const count = group.filter(r => r.processToRestoredEditMs <= targetMs).length;

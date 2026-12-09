@@ -17,8 +17,8 @@ const NOTES = [
   { which: "second", name: "001-second.md", seed: "Auris synthetic second body", insert: " AURIS_SECOND_EDIT_f18" },
 ];
 const versions = ["v1.0.52", "candidate"];
-const plan = () => [1, 2, 3, 4].flatMap(round =>
-  (round % 2 ? versions : [...versions].reverse()).map(label => ({ label, round })));
+const plan = (labels = versions) => [1, 2, 3, 4].flatMap(round =>
+  (round % 2 ? labels : [...labels].reverse()).map(label => ({ label, round })));
 async function fixture(root) {
   const profile = await seed(root, 10_000);
   // Replace, do not add, two files: still 10,000 Markdown files in 200 folders.
@@ -180,10 +180,10 @@ async function runSample(exe, version, job, f, diagnostic = false) {
   return row;
 }
 
-function summarize(rows) {
+function summarize(rows, labels = versions) {
   const problems = [], summary = {};
   const metrics = ["processToNavMs","navToTreeMs","navToFirstBodyMs","navToFirstEditMs","processToFirstEditMs","firstInputToDiskMs","secondSelectToEditMs","secondInputToDiskMs"];
-  for (const label of versions) {
+  for (const label of labels) {
     const group = rows.filter(x => x.label === label && x.passed);
     summary[label] = { passed: group.length };
     if (group.length !== 4) { problems.push(`${label}: ${group.length}/4 passed`); continue; }
@@ -203,23 +203,25 @@ async function main() {
   assert.equal(process.platform, "win32"); assert.equal(process.arch, "x64");
   const options = { "v1.0.52": [process.env.AURIS_EXE_52, "1.0.52"],
     candidate: [process.env.AURIS_EXE_CANDIDATE, require("../../package.json").version] };
+  const labels = process.env.AURIS_EXE_53 ? ["v1.0.52", "v1.0.53", "candidate"] : versions;
+  if (process.env.AURIS_EXE_53) options["v1.0.53"] = [process.env.AURIS_EXE_53, "1.0.53"];
   for (const [exe] of Object.values(options)) {
     assert(exe && path.isAbsolute(exe) && path.basename(exe).toLowerCase() === "auris.exe"); await fs.access(exe);
   }
   const out = path.resolve("startup-verify-evidence"); await fs.mkdir(out, { recursive: true });
   const report = { candidateSha: process.env.GITHUB_SHA || null, files: 10000, dirs: 200, rows: [],
-    methodology: "Fresh process/profile/Vault, shared Windows runner and published v1.0.52. Actual Notes navigation + file selections + trusted text entry + saved-to-disk proofs; not a machine reboot. No Obsidian timings." };
+    methodology: "Fresh process/profile/Vault, shared Windows runner and published baseline(s), alternated per round. Actual Notes navigation + file selections + trusted text entry + saved-to-disk proofs; not a machine reboot. No Obsidian timings." };
   const save = () => fs.writeFile(path.join(out, "packaged-notes.json"), JSON.stringify(report, null, 2) + "\n");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "auris-notes-native-"));
   try {
     const work = [];
-    for (const [i, job] of plan().entries()) work.push([job, await fixture(path.join(root, String(i)))]);
+    for (const [i, job] of plan(labels).entries()) work.push([job, await fixture(path.join(root, String(i)))]);
     await sleep(2000);
     for (const [job, f] of work) {
       const row = await runSample(...options[job.label], job, f);
       report.rows.push(row); await save(); console.log(JSON.stringify(row));
     }
-    Object.assign(report, summarize(report.rows)); await save(); console.table(report.summary);
+    Object.assign(report, summarize(report.rows, labels)); await save(); console.table(report.summary);
     // Leave the original fresh-profile comparison (and its complete run order) intact. Reuse
     // the exact real profiles it prepared, including the nondefault last-file choice and save.
     report.restoreRows = [];
@@ -229,12 +231,12 @@ async function main() {
         { ...job, passed: false, failedAt: "real nondefault predecessor not verified" };
       report.restoreRows.push(row); await save(); console.log("restored", JSON.stringify(row));
     }
-    report.restore = restoreSummary(report.restoreRows); await save(); console.table(report.restore.summary);
-    // Separate instrumented launches so the established eight cold and eight
-    // reopened tests have no extra IPC wrappers, tracing waits or prefetch time.
+    report.restore = restoreSummary(report.restoreRows, labels); await save(); console.table(report.restore.summary);
+    // Separate instrumented launches so the formal fresh-profile and
+    // restored-profile tests have no extra IPC wrappers, tracing waits or prefetch time.
     report.routeDiagnostics = []; report.restoreDiagnostics = [];
-    for (const label of versions) {
-      // Even diagnostic fixture construction happens only AFTER all 16 formal samples.
+    for (const label of labels) {
+      // Even diagnostic fixture construction happens only AFTER all formal samples.
       const job = {label,round:0}, f = await fixture(path.join(root,"diagnostic-"+label));
       const predecessor = await runSample(...options[label],job,f,true);
       const safeRow = r => ({label, passed:r.passed, ...(r.initialRoute ? {initialRoute:r.initialRoute} : {}),
