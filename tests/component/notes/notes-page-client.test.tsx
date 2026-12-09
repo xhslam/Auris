@@ -5,6 +5,8 @@ import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import {
   createNotesFolderNavigateEvent,
 } from "@/components/notes-v2/notes-navigation";
+import { createWorkspaceState } from "@/features/notes/workspace/workspace-store";
+import { captureNotesHotExitWorkspace, captureNotesRecoveryDraft } from "@/features/notes/persistence/notes-recovery-store";
 import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
 import { getNotesMediaReloadKey } from "@/features/notes/editor/notes-media-reload";
 import { clearAllPendingNoteSaves } from "@/features/notes/workbench/notes-pending-saves";
@@ -279,6 +281,63 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.listFiles).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
     expect(screen.queryByText("正在加载文件…")).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("restores a root-scoped note before listing only when there is no draft (%s)", async (hasDraft) => {
+    const root = "C:/vault";
+    const activePath = "notes/zzz-last.md";
+    const body = "# Zzz Last\n\nOnly the resumed note has this text.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+      ["notes/aaa.md", "# Different note"],
+      [activePath, body],
+    ]);
+    desktopBridge.vault.statFile = vi.fn(async (relativePath) => ({
+      relativePath, absolutePath: root + "/" + relativePath,
+      fileName: relativePath.split("/").at(-1)!, mtime: "2026-12-09T00:00:00.000Z", size: body.length,
+    }));
+    await captureNotesHotExitWorkspace(root, { ...createWorkspaceState(), activePath, openTabs: [activePath] });
+    if (hasDraft) await captureNotesRecoveryDraft({
+      vaultRoot: root, path: activePath, baseRawSource: body, rawSource: body + " Recovered draft.",
+    });
+    const listing = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["vault"]["listFiles"]>>>();
+    const listFiles = desktopBridge.vault.listFiles.bind(desktopBridge.vault);
+    vi.mocked(desktopBridge.vault.listFiles).mockImplementationOnce(() => listing.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+      expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+      if (hasDraft) {
+        expect(desktopBridge.vault.readFile).not.toHaveBeenCalled();
+        return;
+      }
+      expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith(activePath, root);
+      const editor = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+      expect(editor).toHaveTextContent("Only the resumed note has this text.");
+      const view = editor.__notesRichEditorView;
+      if (!view) throw new Error("Editor isn't accepting edits before the directory listing.");
+      await act(async () => {
+        view.dispatch(view.state.tr.insertText(" Early edit.", view.state.doc.content.size - 1));
+      });
+      expect(editor).toHaveTextContent("Early edit.");
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(desktopBridge.vault.saveFile).toHaveBeenCalledExactlyOnceWith(activePath, expect.stringContaining("Early edit."), root);
+    } finally {
+      await act(async () => {
+        const rows = listFiles();
+        await vi.advanceTimersByTimeAsync(90);
+        listing.resolve(await rows);
+        await vi.runAllTimersAsync();
+      });
+    }
+    expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Early edit.");
   });
 
   it("renders the Vault explorer while its first note is still reading", async () => {

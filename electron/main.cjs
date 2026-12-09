@@ -3814,6 +3814,13 @@ function installMediaPermissionHandlers(window) {
   );
 }
 
+function getMainWindowStartupRoute(lastRoute, hasConfiguredVault) {
+  // Resume Notes only when it was the last workspace on the previous close.
+  // Fresh profiles and other workspaces retain the familiar Home destination.
+  // Never replay arbitrary URLs or query parameters from persisted state.
+  return hasConfiguredVault && lastRoute === "/notes" ? "/notes" : "/";
+}
+
 async function createMainWindow() {
   writeStartupLog("createMainWindow:start");
   const targetUrl = await startNextServer();
@@ -3903,7 +3910,7 @@ async function createMainWindow() {
     mainWindow = null;
   });
 
-  const initialRoutePath = "/";
+  const initialRoutePath = getMainWindowStartupRoute(runtimeState.lastRoute, Boolean(desktopConfig.vaultPath));
   const initialUrl = new URL(initialRoutePath, `${targetUrl}/`).toString();
   try {
     await createdWindow.loadURL(initialUrl);

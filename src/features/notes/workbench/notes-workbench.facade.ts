@@ -76,6 +76,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     rebuildIndex,
     refreshDesktopCommands,
     refreshSnapshot,
+    restoreStartupDocument,
     sentences,
     setDirectoryInfo,
     setErrorMessage,
@@ -101,6 +102,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     isCommandPaletteOpen,
     learningQuery,
     searchQuery,
+    restoredPath,
     setCommandPaletteOpen,
     setEditorActiveLine,
     setLearningQuery,
@@ -139,6 +141,11 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     snapshot,
     workspace,
   });
+
+  useEffect(() => {
+    if (options?.resumeNoteId || !restoredPath || !directoryInfo?.vaultPath) return;
+    void restoreStartupDocument(restoredPath, directoryInfo.vaultPath);
+  }, [directoryInfo?.vaultPath, options?.resumeNoteId, restoredPath, restoreStartupDocument]);
 
   const handleOpenPath = useCallback((path: string) => {
     cancelPendingResume();

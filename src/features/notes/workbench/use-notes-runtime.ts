@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listNotesRecoveryDrafts } from "@/features/notes/persistence/notes-recovery-store";
 import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import type { NotesDirectoryInfo } from "@/features/notes/note-types";
 import { createBrowserVaultClient } from "@/features/notes/vault/browser-vault-client";
@@ -153,6 +154,12 @@ export function useNotesRuntime() {
           committedRevisionRef.current = 0;
         }
         const targetGeneration = currentGenerationRef.current;
+        // On initial connection the validated root can hydrate its own
+        // workspace while the tree loads. Never relabel an existing tree
+        // this way on a root switch.
+        if (info && beforeRoot === null && committedRevisionRef.current === 0) {
+          setDirectoryInfo(info);
+        }
         const commitSnapshot = (nextSnapshot: VaultSnapshot) => {
           if (
             !isMountedRef.current ||
@@ -261,6 +268,24 @@ export function useNotesRuntime() {
     },
     [client, vaultStore],
   );
+
+  const restoreStartupDocument = useCallback(async (path: string, root: string) => {
+    const generation = currentGenerationRef.current;
+    if (client.rootPath !== root || currentRootIdRef.current !== root) return;
+    try {
+      // Recovery drafts retain precedence over the saved disk body. Don't
+      // expose an editable restored note if its pending draft is still waiting
+      // for the authoritative reconciliation, or recovery can't be checked.
+      if ((await listNotesRecoveryDrafts(root)).some((draft) => draft.path === path)) return;
+    } catch { return; }
+    if (!isMountedRef.current || currentGenerationRef.current !== generation || client.rootPath !== root) return;
+    const next = await vaultStore.restoreColdDocument(path, root);
+    if (!isMountedRef.current || currentGenerationRef.current !== generation ||
+        client.rootPath !== root || next.rootPath !== root ||
+        next.revision == null || next.revision <= committedRevisionRef.current) return;
+    committedRevisionRef.current = next.revision;
+    startTransition(() => setSnapshot(next));
+  }, [client, vaultStore]);
 
   const rebuildIndex = useCallback(async () => {
     setIndexRebuildState("rebuilding");
@@ -460,6 +485,7 @@ export function useNotesRuntime() {
     rebuildIndex,
     refreshDesktopCommands,
     refreshSnapshot,
+    restoreStartupDocument,
     runtime,
     sentences,
     setDirectoryInfo,

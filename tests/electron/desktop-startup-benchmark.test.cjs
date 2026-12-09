@@ -83,3 +83,17 @@ test("packaged Notes A/B balances launch position and rejects missing/false evid
   for (const r of rows.filter(x => x.label === "candidate")) r.navToFirstEditMs += 1001;
   assert(notes.summarize(rows).problems.some(x => x.includes("navToFirstEditMs")));
 });
+
+test("restore measures true last-file edit and never merges Home-link and direct metrics", () => {
+  const { restoreTiming, restoreSummary } = require("./desktop-startup-notes-restore.cjs");
+  const m = { routeFrame: 2130, body: 2320, input: 2410, applied: 2420, tree: 2500 };
+  const direct = restoreTiming(1000, "/notes", m, 2515), home = restoreTiming(1000, "/", { ...m, nav: 1850 }, 2515);
+  assert.equal(direct.linkToRestoredEditMs, null); assert.equal(home.linkToRestoredEditMs, 570);
+  assert.equal(direct.processToRestoredEditMs, 1420); assert.equal(direct.treeSeenBeforeBody, false);
+  assert.throws(() => restoreTiming(1000, "/", m, 2515));
+  assert.throws(() => restoreTiming(1000, "/notes", { ...m, treeClick: 2270 }, 2515));
+  assert.throws(() => restoreTiming(1000, "/notes", { ...m, input: undefined }, 2515));
+  const rows = Array.from({ length: 4 }, (_, round) => [{ ...direct, passed: true, label: "candidate", round }, { ...home, passed: true, label: "v1.0.52", round }]).flat();
+  const s = restoreSummary(rows); assert.deepEqual(s.problems, []); assert.equal(s.summary.candidate.homeLinkMedianMs, null);
+  rows[0].processToRestoredEditMs = 3001; assert(restoreSummary(rows).problems.some(p => p.includes("3/4")));
+});

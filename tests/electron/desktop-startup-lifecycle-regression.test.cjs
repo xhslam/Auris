@@ -103,3 +103,13 @@ test("a reentrant window-open joins the initial load without showing the hidden 
   }
   assert.equal(secondSettled, true);
 });
+
+
+test("only an exact saved Notes route with a configured Vault resumes on launch", () => {
+  const choose = vm.runInNewContext(production("getMainWindowStartupRoute") + "\ngetMainWindowStartupRoute");
+  assert.equal(choose("/notes", true), "/notes");
+  for (const route of [null, "/", "/videos", "/notes?resumeNoteId=x", "//notes", "https://example.invalid/notes"]) {
+    assert.equal(choose(route, true), "/");
+  }
+  assert.equal(choose("/notes", false), "/");
+});

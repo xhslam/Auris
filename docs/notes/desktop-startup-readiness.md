@@ -89,10 +89,24 @@ an actual change and that it persists. Report launch → Notes, Notes → tree,
 and note click → editable, as well as total elapsed. Don't count a visible
 window, tree, or loading placeholder as a usable editor. Keep Review, port
 conflict, overlapping launch, save/external-edit and cross-Vault guards, and
-do not change the default startup destination based on a benchmark result.
+keep Home as the default destination for fresh profiles and other workspaces.
 
 Notes now waits until its editor bridge represents the foreground document before
 idle-loading optional xterm chunks. Explicit terminal open still starts the
 existing loader in parallel with session recovery, and editor changes cancel
 an obsolete idle callback. This avoids optional work in the first-note interval;
 it is not a measured speedup until the installed Windows comparison runs.
+
+
+A closed window that was on the exact Notes route now resumes there when a
+Vault is configured, rather than opening Review and waiting for another
+navigation. Measure this as a distinct cold-process reopen, with the profile
+previously selecting a known non-default note. Still measure Home → Notes for
+fresh profiles. Do not compare click-only timing for an automatic reopen with
+a click-based baseline: use launch → actual first edit for that comparison.
+
+On Next/React startup, use the already verified Vault root to hydrate that
+root's exact saved active path. This path may be statted and read in parallel
+with the names-only walk. It cannot serve as an authoritative file list, bypass
+draft recovery, restore a hidden path, or commit after its root or listing
+wins the race. The standard write-conflict-safe persistence is unchanged.

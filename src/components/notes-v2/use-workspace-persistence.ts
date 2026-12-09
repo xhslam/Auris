@@ -17,6 +17,7 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
   const [workspace, setWorkspaceState] = useState<NotesWorkspaceState>(() =>
     createWorkspaceState(),
   );
+  const [scopedRestoration, setScopedRestoration] = useState<{ root: string; path: string } | null>(null);
   const vaultKey = vaultRoot ?? "\0unconfigured";
   const mountedRef = useRef(false);
   const sessionRef = useRef({ vaultKey, hydrated: false, workspace,
@@ -49,12 +50,15 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
       sessionRef.current = { vaultKey, hydrated: false, workspace: createWorkspaceState(), pending: [] };
     }
     const localWorkspace = loadWorkspaceState(window.localStorage);
-    const hydrate = (loaded: NotesWorkspaceState) => {
+    const hydrate = (loaded: NotesWorkspaceState, verifiedRoot: boolean) => {
       if (cancelled) return;
       const next = sessionRef.current.pending.reduce<NotesWorkspaceState>((current, update) =>
         typeof update === "function" ? update(current) : update, loaded);
       sessionRef.current = { vaultKey, hydrated: true, workspace: next, pending: [] };
       setWorkspaceState(next);
+      setScopedRestoration(verifiedRoot && vaultRoot && next.activePath && next.activePath === loaded.activePath
+        ? { root: vaultRoot, path: next.activePath }
+        : null);
       void captureNotesHotExitWorkspace(vaultRoot, next).catch(() => undefined);
       try { saveWorkspaceState(window.localStorage, next); } catch { /* durable store remains available */ }
     };
@@ -62,16 +66,20 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
       .then((session) => {
         if (cancelled) return;
         const next = session ? sanitizeWorkspaceState(session.workspace) : localWorkspace;
-        hydrate(next);
+        hydrate(next, !!session && session.vaultRoot === vaultRoot);
       })
       .catch(() => {
         if (cancelled) return;
-        hydrate(localWorkspace);
+        hydrate(localWorkspace, false);
       });
     return () => {
       cancelled = true;
     };
   }, [vaultKey, vaultRoot]);
 
-  return [workspace, setWorkspace] as const;
+  const restoredPath = scopedRestoration?.root === vaultRoot &&
+    scopedRestoration.path === workspace.activePath &&
+    sessionRef.current.vaultKey === vaultKey && sessionRef.current.hydrated
+    ? scopedRestoration.path : null;
+  return [workspace, setWorkspace, restoredPath] as const;
 }

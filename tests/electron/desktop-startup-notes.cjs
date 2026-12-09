@@ -9,6 +9,7 @@ const os = require("node:os");
 const { execFileSync } = require("node:child_process");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { seed, parseLog } = require("./desktop-startup-benchmark.cjs");
+const { runRestore, restoreSummary } = require("./desktop-startup-notes-restore.cjs");
 
 const NOTES = [
   { which: "first", name: "000-first.md", seed: "Auris synthetic first body", insert: " AURIS_FIRST_EDIT_74c" },
@@ -208,7 +209,18 @@ async function main() {
       report.rows.push(row); await save(); console.log(JSON.stringify(row));
     }
     Object.assign(report, summarize(report.rows)); await save(); console.table(report.summary);
-    if (report.problems.length) throw new Error(report.problems.join("; "));
+    // Leave the original fresh-profile comparison (and its complete run order) intact. Reuse
+    // the exact real profiles it prepared, including the nondefault last-file choice and save.
+    report.restoreRows = [];
+    for (const [job, f] of work) {
+      const prior = report.rows.find(r => r.label === job.label && r.round === job.round);
+      const row = prior?.passed ? await runRestore(...options[job.label], job, f) :
+        { ...job, passed: false, failedAt: "real nondefault predecessor not verified" };
+      report.restoreRows.push(row); await save(); console.log("restored", JSON.stringify(row));
+    }
+    report.restore = restoreSummary(report.restoreRows); await save(); console.table(report.restore.summary);
+    const allProblems = [...report.problems, ...report.restore.problems];
+    if (allProblems.length) throw new Error(allProblems.join("; "));
   } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 }
 module.exports = { plan, times, summarize };
