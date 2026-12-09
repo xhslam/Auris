@@ -161,3 +161,44 @@ test("booting the real main entry and building live AI scripts never load the of
     assert.equal(child.status,0,child.stderr||child.error?.message);
   } finally { fs.rmSync(profile,{recursive:true,force:true}); }
 });
+
+test("each actual renderer preload installs the same narrow bridge without importing the main-process parsers", () => {
+  const {spawnSync}=require("node:child_process");
+  for (const entry of ["electron/preload.cjs","electron/browser/browser-preload.cjs"]) {
+    const script=`
+      const assert=require("node:assert/strict"), path=require("node:path"), Module=require("node:module");
+      const [root,entry]=process.argv.slice(1), exposed={}, sent=[];
+      const host={contextBridge:{exposeInMainWorld:(k,v)=>{exposed[k]=v;}},ipcRenderer:{
+        on(){},send(){},invoke:(channel,request)=>{sent.push([channel,request.command]);return Promise.resolve(true);}
+      }};
+      let inPreload=true;
+      const original=Module._load; Module._load=function(id,...args){
+        if(id==="electron")return host;
+        if(inPreload && (id==="zod"||id==="yaml"))throw new Error("main-only parser required by "+entry+": "+id);
+        return Reflect.apply(original,this,[id,...args]);
+      };
+      require(path.join(root,entry)); inPreload=false;
+      const browser=require(path.join(root,"electron/browser/browser-ipc.cjs"));
+      const workflow=require(path.join(root,"electron/workflows/workflow-ipc.cjs"));
+      const browserNames=require(path.join(root,"electron/shared/browser-ipc-channels.cjs"));
+      const workflowNames=require(path.join(root,"electron/shared/workflow-ipc-channels.cjs"));
+      assert.equal(browser.BROWSER_CHROME_COMMANDS,browserNames.BROWSER_CHROME_COMMANDS);
+      assert.equal(workflow.WORKFLOW_COMMANDS,workflowNames.WORKFLOW_COMMANDS);
+      assert(Object.isFrozen(browserNames) && Object.isFrozen(browserNames.BROWSER_CHROME_COMMANDS));
+      assert(Object.isFrozen(workflowNames) && Object.isFrozen(workflowNames.WORKFLOW_COMMANDS));
+      (async()=>{
+        for(const c of workflow.WORKFLOW_COMMANDS)await exposed.aurisWorkflows.invoke(c,{});
+        for(const c of browser.BROWSER_CHROME_COMMANDS.filter(c=>c!=="subscribe"&&c!=="unsubscribe"))await exposed.aurisBrowser.invoke(c,{});
+        const expected=[...workflow.WORKFLOW_COMMANDS.map(c=>[workflow.WORKFLOW_COMMAND_CHANNEL,c]),
+          ...browser.BROWSER_CHROME_COMMANDS.filter(c=>c!=="subscribe"&&c!=="unsubscribe").map(c=>[browser.BROWSER_COMMAND_CHANNEL,c])];
+        for(const c of ["subscribe","unsubscribe","invalid-command"]){
+          await assert.rejects(exposed.aurisBrowser.invoke(c,{}),TypeError);
+          await assert.rejects(exposed.aurisWorkflows.invoke(c,{}),TypeError);
+        }
+        assert.deepEqual(sent,expected);
+      })().catch(e=>{console.error(e);process.exitCode=1;});
+    `;
+    const child=spawnSync(process.execPath,["-e",script,root,entry],{encoding:"utf8",cwd:root,timeout:30_000});
+    assert.equal(child.status,0,child.stderr||child.error?.message);
+  }
+});

@@ -111,7 +111,7 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
           <CaretUpDown size={16} aria-hidden="true" /><span className="notes-explorer__title">{resolvedDirectoryInfo?.directoryName ?? "打开笔记文件夹"}</span>
         </button>
         {onOpenCommands ? <button type="button" className="notes-explorer__icon-button" onClick={onOpenCommands} aria-label="命令与快捷键" title="命令与快捷键"><Command size={18} aria-hidden="true" /></button> : null}
-        <Link className="notes-explorer__icon-button" href="/settings" aria-label="设置" title="设置"><GearSix size={18} aria-hidden="true" /></Link>
+        <Link className="notes-explorer__icon-button" href="/settings" prefetch={false} aria-label="设置" title="设置"><GearSix size={18} aria-hidden="true" /></Link>
       </footer>
     </aside>
   );

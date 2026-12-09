@@ -3,6 +3,8 @@
 import { useDesktopChromeActivity } from "@/components/desktop/use-desktop-chrome-activity";
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +23,6 @@ import {
   type NotesCommandPaletteItem,
 } from "@/components/notes-v2/notes-command-palette";
 import { NotesWorkbenchCenter } from "@/components/notes-v2/notes-workbench-center";
-import { NotesEmbeddedBrowser } from "@/components/notes-v2/notes-embedded-browser";
 import { NotesWriteConflictDialog } from "@/components/notes-v2/notes-write-conflict-dialog";
 import { NotesMcpEditReviewDialog } from "@/components/notes-v2/notes-mcp-edit-review-dialog";
 import { useNotesCommandInfrastructure } from "@/components/notes-v2/use-notes-command-infrastructure";
@@ -92,6 +93,11 @@ import type { NiaApplyProposal, NiaContext } from "@/features/nia/nia-context";
 import { useNotesLocale } from "@/features/notes/i18n/notes-locale";
 import { NotesNiaPicker } from "@/components/notes-v2/notes-nia-picker";
 import { useNiaPickerStore } from "@/features/nia/nia-picker-store";
+
+// The embedded browser keeps its own runtime and styling out of a plain note open.
+const NotesEmbeddedBrowser = lazy(async () => ({
+  default: (await import("./notes-embedded-browser")).NotesEmbeddedBrowser,
+}));
 
 export type NotesWorkbenchProps = {
   activePath: string | null;
@@ -1022,11 +1028,20 @@ export function NotesWorkbench({
                 role="region"
                 style={{ width: `${resolvedBrowserPaneWidth}px` }}
               >
-                <NotesEmbeddedBrowser
-                  layoutVersion={browserLayoutVersion}
-                  onClose={() => setIsBrowserPaneOpen(false)}
-                  theme={readingTheme}
-                />
+                <Suspense
+                  fallback={
+                    <div>
+                      <p role="status">正在打开浏览器…</p>
+                      <button type="button" onClick={() => setIsBrowserPaneOpen(false)}>取消</button>
+                    </div>
+                  }
+                >
+                  <NotesEmbeddedBrowser
+                    layoutVersion={browserLayoutVersion}
+                    onClose={() => setIsBrowserPaneOpen(false)}
+                    theme={readingTheme}
+                  />
+                </Suspense>
               </aside>
             </>
           ) : null}

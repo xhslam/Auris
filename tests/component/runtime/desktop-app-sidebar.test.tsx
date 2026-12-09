@@ -15,9 +15,10 @@ vi.mock("next/link", () => ({
     children,
     href,
     onClick,
+    prefetch,
     ...props
-  }: ComponentPropsWithoutRef<"a"> & { href: string }) => (
-    <a href={href} onClick={onClick} {...props}>
+  }: ComponentPropsWithoutRef<"a"> & { href: string; prefetch?: boolean }) => (
+    <a href={href} onClick={onClick} data-viewport-prefetch={String(prefetch)} {...props}>
       {children}
     </a>
   ),
@@ -214,6 +215,15 @@ describe("DesktopAppSidebar", () => {
 
     expect(onNavigate).not.toHaveBeenCalled();
     expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it("does not also ask Next to prefetch untouched desktop destinations in the viewport", () => {
+    pathnameMock.mockReturnValue("/notes");
+    render(<DesktopAppSidebar activeNavId="notes" activeWorkspace="notes" isVisible />);
+    expect(getVideoLink()).toHaveAttribute("data-viewport-prefetch", "false");
+    expect(prefetchMock).not.toHaveBeenCalled();
+    fireEvent.focus(getVideoLink());
+    expect(prefetchMock).toHaveBeenCalledExactlyOnceWith("/video");
   });
 
   it("prefetches a destination when the user hovers a nav link", () => {

@@ -2,17 +2,7 @@
 
 const { compileBrowserWorkflowFromSource } = require("../shared/browser-workflow-contract.cjs");
 
-const WORKFLOW_COMMAND_CHANNEL = "auris-workflow:command";
-const WORKFLOW_EVENT_CHANNEL = "auris-workflow:event";
-const WORKFLOW_COMMANDS = Object.freeze([
-  "list",
-  "inspect",
-  "validate",
-  "start",
-  "get_state",
-  "cancel",
-  "resume",
-]);
+const { WORKFLOW_COMMAND_CHANNEL, WORKFLOW_EVENT_CHANNEL, WORKFLOW_COMMANDS } = require("../shared/workflow-ipc-channels.cjs");
 const COMMAND_SET = new Set(WORKFLOW_COMMANDS);
 
 function strictObject(value, keys) {
