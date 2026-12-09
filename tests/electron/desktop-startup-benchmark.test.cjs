@@ -52,3 +52,15 @@ test("fixtures use a fresh Vault with exactly the requested number of synthetic 
     assert.equal(env.SHADOWING_DESKTOP_URL, undefined); assert.equal(env.GH_TOKEN, undefined);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test("real double-launch evidence distinguishes early delivery from focus after load", () => {
+  const { eventsFrom } = require("./desktop-startup-relaunch.cjs");
+  const log = names => names.map(s => "[2026-01-01T00:00:00.000Z] " + s).join("\n");
+  const bg = ["app:ready", "app:single-instance-lock-denied", "startNextServer:ready http://127.0.0.1:3101"];
+  const early = eventsFrom(log([...bg, "app:second-instance", "createMainWindow:loaded http://127.0.0.1:3101/"]));
+  assert.deepEqual(early, { received: true, overlapping: true, denied: true, loaded: 1, fault: false, origin: "http://127.0.0.1:3101" });
+  const late = eventsFrom(log([...bg, "createMainWindow:loaded http://127.0.0.1:3101/", "app:second-instance"]));
+  assert.equal(late.overlapping, false); assert.equal(late.fault, false);
+  const failed = eventsFrom(log(["app:second-instance:recovery-failed Error: Timed out ..."]));
+  assert.equal(failed.fault, true); assert.equal(failed.received, false);
+});

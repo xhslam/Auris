@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowUpRightIcon, CheckIcon, ChevronRightIcon,
@@ -7,8 +8,6 @@ import {
 } from "@/components/auris-ui/auris-icons";
 import { DesktopAppFrame } from "@/components/desktop/desktop-app-frame";
 import { ReviewBatch, ReviewCalendar, ReviewLibrary, ReviewPlan, ReviewTodayLanding } from "./review-workspace-views";
-import { ReviewHeatmap } from "./review-heatmap";
-import { ReadingBookReview } from "./reading-book-review";
 import {
   KnowledgePointRow, ReviewProgress, formatReviewDate, statusLabel,
 } from "@/components/review/output-review-card";
@@ -41,12 +40,18 @@ import {
   readNoteReviewState,
   writeNoteReviewState,
 } from "@/features/note-review/note-review-storage";
-import { NotePickerModal } from "./note-picker-modal";
-import { NotesReviewView } from "./notes-review-view";
 import "@/components/review/output-review-page.css";
 import "@/components/review/review-today.css";
 import "@/components/review/review-motion.css";
 import "./review-workspace.css";
+
+// Only Today is needed on startup. Load secondary Review views on navigation
+// instead of downloading and evaluating their fixtures and code on every launch.
+const reviewViewLoading = () => <div className="output-review-loading" role="status">正在加载复习视图…</div>;
+const ReviewHeatmap = dynamic(() => import("./review-heatmap").then(module => module.ReviewHeatmap), { loading: reviewViewLoading });
+const ReadingBookReview = dynamic(() => import("./reading-book-review").then(module => module.ReadingBookReview), { loading: reviewViewLoading });
+const NotePickerModal = dynamic(() => import("./note-picker-modal").then(module => module.NotePickerModal), { loading: reviewViewLoading });
+const NotesReviewView = dynamic(() => import("./notes-review-view").then(module => module.NotesReviewView), { loading: reviewViewLoading });
 
 type ReviewView = "today" | "plan" | "catalog" | "all" | "heatmap" | "reading" | "notes" | "projects";
 type ConfirmAction =

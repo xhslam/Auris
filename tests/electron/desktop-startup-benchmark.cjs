@@ -12,7 +12,7 @@ const { setTimeout: sleep } = require("node:timers/promises");
 
 const LABELS = ["v1.0.51", "v1.0.52", "candidate"];
 const TIMEOUT = 115_000; // Includes the previous release's 90s failure path.
-const MILESTONES = new Set(["app:ready", "app:handlers-registered", "createMainWindow:start",
+const MILESTONES = new Set(["app:ready", "app:startup-phases", "app:handlers-registered", "createMainWindow:start",
   "startNextServer:start", "startNextServer:spawned", "startNextServer:ready", "createMainWindow:ready-to-show",
   "createMainWindow:loaded", "startNextServer:renderer-exit", "app:startup-error", "app:second-instance:recovery-failed"]);
 
@@ -30,6 +30,13 @@ function parseLog(log, start) {
     if (m[2] === "startNextServer:ready" || m[2] === "createMainWindow:loaded") {
       const url = m[3]?.match(/^http:\/\/127\.0\.0\.1:\d+(?=\/|$)/)?.[0];
       if (url) row.origin = url;
+    }
+    if (m[2] === "app:startup-phases") {
+      try {
+        const phases = JSON.parse(m[3] ?? "{}");
+        row.phases = Object.fromEntries(["shellPathMs", "configMs", "desktopIslandMs", "repositoriesMs", "vaultWatchMs", "handlersMs"]
+          .filter(key => Number.isFinite(phases[key])).map(key => [key, phases[key]]));
+      } catch { /* A truncated log line is optional evidence. */ }
     }
     if (m[2] === "startNextServer:spawned") row.utility = /\btype=utility\b/.test(m[3]);
     if (m[2] === "app:startup-error" || m[2] === "app:second-instance:recovery-failed")

@@ -15,8 +15,13 @@ This reproduces failure modes, not a proven root cause on the reporter's PC.
 The candidate checks a lightweight route for proof from the launch it started.
 One probe is in flight at a time; child exit cancels it, failed packaged startup
 can retry once, and a second click during initial startup cannot start separate
-window recovery. The bundled renderer starts in parallel with the native
-preparation. Normal startup does not change the preferred loopback port, so
+window recovery. The first Windows A/B run showed substantial jitter in the
+small fixture and failed the interactive gate (6.000 s candidate vs 3.838 s
+v1.0.51 median); the 10,000-file fixture measured 3.695 s vs 7.099 s. Rather than
+claim success, the next candidate avoids competing with native setup during
+utility-process launch, loads secondary Review views only on navigation, and
+lets system fonts paint before requesting optional remote fonts.
+The acceptance thresholds are unchanged. Normal startup does not change the preferred loopback port, so
 origin-scoped settings stay on the normal origin. Notes indexing and persistence
 are unchanged.
 

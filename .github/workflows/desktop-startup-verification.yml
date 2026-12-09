@@ -28,10 +28,11 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Startup proof, port selection and second-instance recovery unit checks
-        run: npm test -- tests/unit/electron/renderer-readiness.test.ts tests/unit/electron/find-open-port.test.ts tests/unit/electron/second-instance-recovery.test.ts
+        run: npm test -- tests/unit/electron/renderer-readiness.test.ts tests/unit/electron/find-open-port.test.ts tests/unit/electron/second-instance-recovery.test.ts tests/component/review/output-review-page.test.tsx
       - name: Validate benchmark accounting and isolation
         run: node --test tests/electron/desktop-startup-benchmark.test.cjs
       - name: Build packaged candidate, without publishing
+        id: candidate
         shell: bash
         run: |
           set -euo pipefail
@@ -71,6 +72,9 @@ jobs:
           $provenance | ConvertTo-Json | Set-Content (Join-Path $evidence.FullName 'release-assets.json')
       - name: Compare three versions on the same runner and exercise occupied port
         run: node tests/electron/desktop-startup-benchmark.cjs
+      - name: Two genuine launches sharing one isolated profile
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: node tests/electron/desktop-startup-relaunch.cjs
       - name: Upload synthetic measurements only (no installers or user data)
         if: always()
         uses: actions/upload-artifact@v4
@@ -79,5 +83,7 @@ jobs:
           path: |
             startup-verify-evidence/results.json
             startup-verify-evidence/release-assets.json
+            startup-verify-evidence/double-launch.json
+            startup-verify-evidence/double-launch-review.png
           if-no-files-found: warn
           retention-days: 7

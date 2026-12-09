@@ -5208,12 +5208,13 @@ async function pickSystemFile(options) {
 
 app.whenReady().then(async () => {
   writeStartupLog("app:ready");
-  // The bundled utility process needs no login-shell PATH or desktop config.
-  // Its light readiness route can run while this process prepares native IPC.
-  const rendererWarmup = app.isPackaged && !isDevMode && !process.env.SHADOWING_DESKTOP_URL
-    ? startNextServer()
-    : null;
-  void rendererWarmup?.catch(() => {});
+  let phaseStart = performance.now();
+  const startupPhases = {};
+  function stampPhase(name) {
+    const now = performance.now();
+    startupPhases[name] = Math.round(now - phaseStart);
+    phaseStart = now;
+  }
   try {
     const fromShell = await shellPath({ platform: process.platform, env: process.env });
     if (fromShell) {
@@ -5223,7 +5224,9 @@ app.whenReady().then(async () => {
   } catch (error) {
     writeStartupLog(`app:shell-path-error ${error?.message ?? error}`);
   }
+  stampPhase("shellPathMs");
   await readDesktopConfig();
+  stampPhase("configMs");
   // Do not modify global Claude Code settings automatically at startup.
   const desktopIslandNativeHost = new MacDesktopIslandNativeHost({
     app,
@@ -5253,14 +5256,19 @@ app.whenReady().then(async () => {
     settings: desktopConfig.desktopIsland,
   });
   desktopIslandService.start();
+  stampPhase("desktopIslandMs");
   getAiLibraryRepository();
   getRuntimeStateRepository();
   getLocalHistoryRepository();
   getVideoLibraryRepository();
+  stampPhase("repositoriesMs");
   await refreshVaultWatcher();
+  stampPhase("vaultWatchMs");
   registerVideoMediaProtocol();
   registerDesktopHandlers();
   installApplicationMenu();
+  stampPhase("handlersMs");
+  writeStartupLog(`app:startup-phases ${JSON.stringify(startupPhases)}`);
   writeStartupLog("app:handlers-registered");
   if (desktopConfig.mcp.enabled && desktopConfig.mcp.startOnLaunch) {
     try {
@@ -5269,7 +5277,6 @@ app.whenReady().then(async () => {
       writeStartupLog(`notes-mcp:startup-error ${error?.stack ?? error}`);
     }
   }
-  await rendererWarmup;
   desktopHandlersReady.resolve();
   await ensureMainWindow();
   desktopStartupFinished = true;
