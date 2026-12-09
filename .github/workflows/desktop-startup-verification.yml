@@ -50,7 +50,7 @@ jobs:
           $baselines = Join-Path $env:RUNNER_TEMP 'auris-startup-baselines'
           $evidence = New-Item -Path 'startup-verify-evidence' -ItemType Directory -Force
           $provenance = @()
-          foreach ($patch in '51','52') {
+          foreach ($patch in '51','52','53') {
             $tag = "v1.0.$patch"
             $dir = New-Item -Path (Join-Path $baselines $tag) -ItemType Directory -Force
             $assetName = "Auris-1.0.$patch-win-x64.zip"
