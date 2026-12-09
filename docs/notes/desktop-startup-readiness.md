@@ -30,3 +30,27 @@ process-to-visible and process-to-interactive timings separately. The check uses
 isolated synthetic profiles, not real notes or per-user Windows security
 settings. This is application process cold start, not a machine reboot or an
 installer download/installation benchmark. See CI evidence for actual numbers.
+
+## Startup and cleanup follow-up
+
+The first visible window and the first successful Review action are separate
+metrics. The green 704eb933 run saw a faster visible window than either release
+but not a faster completed Review action. A new frame/DOM-level measurement
+records when the button is available and confirms the actual click changes
+state. Keep the old measurements and avoid comparing across different runners.
+
+The initial Review route no longer eagerly imports the notes storage and its
+Markdown/YAML codec just to pass a storage object into unopened secondary
+views. Speculative route warming starts later; direct navigation and prefetch
+on sidebar hover/focus still work. Renderer startup cancellation aborts probes
+before waiting for teardown, creation callers join the current window instead
+of focusing it while loading, and concurrent recovery shares one outcome.
+
+For safe pruning, the tracked source on 704eb933 contains 173,532 physical
+runtime lines. Conservative traversal from known entry points, including dynamic
+imports, reached 158,018; that is not a proof that the remainder is dead. The
+follow-up removes three unreferenced TSX components only (236 physical lines):
+ReviewPrioritySection and the isolated DesktopCollectionShell /
+DesktopShowcaseCard component pair. Shared types, styles and any file with
+ambiguous consumers remain in place. This reduces source maintenance, not
+work on the measured active startup path.

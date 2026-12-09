@@ -28,9 +28,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Startup proof, port selection and second-instance recovery unit checks
-        run: npm test -- tests/unit/electron/renderer-readiness.test.ts tests/unit/electron/find-open-port.test.ts tests/unit/electron/second-instance-recovery.test.ts tests/component/review/output-review-page.test.tsx
+        run: npm test -- tests/unit/electron/renderer-readiness.test.ts tests/unit/electron/find-open-port.test.ts tests/unit/electron/second-instance-recovery.test.ts tests/component/review/output-review-page.test.tsx tests/unit/electron/desktop-startup-history.property.test.ts
       - name: Validate benchmark accounting and isolation
-        run: node --test tests/electron/desktop-startup-benchmark.test.cjs
+        run: node --test tests/electron/desktop-startup-benchmark.test.cjs tests/electron/desktop-startup-lifecycle.model.test.cjs tests/electron/desktop-startup-lifecycle-regression.test.cjs
       - name: Build packaged candidate, without publishing
         id: candidate
         shell: bash

@@ -3829,7 +3829,7 @@ async function createMainWindow() {
     app.dock?.setIcon(appIcon);
   }
 
-  mainWindow = new BrowserWindow({
+  const createdWindow = new BrowserWindow({
     height: windowBounds?.height ?? DEFAULT_WINDOW_HEIGHT,
     ...(appIcon ? { icon: appIcon } : {}),
     minHeight: 700,
@@ -3850,15 +3850,17 @@ async function createMainWindow() {
     x: windowBounds?.x,
     y: windowBounds?.y,
   });
+  mainWindow = createdWindow;
   aiViewManager = createAiViewManager({
     logger: writeStartupLog,
     window: mainWindow,
   });
   installMediaPermissionHandlers(mainWindow);
 
-  mainWindow.once("ready-to-show", () => {
+  createdWindow.once("ready-to-show", () => {
+    if (mainWindow !== createdWindow || createdWindow.isDestroyed()) return;
     writeStartupLog("createMainWindow:ready-to-show");
-    mainWindow?.show();
+    createdWindow.show();
   });
 
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -3893,7 +3895,8 @@ async function createMainWindow() {
       }
     });
 
-  mainWindow.on("closed", () => {
+  createdWindow.on("closed", () => {
+    if (mainWindow !== createdWindow) return;
     writeStartupLog("createMainWindow:closed");
     aiViewManager?.dispose?.();
     aiViewManager = null;
@@ -3902,7 +3905,6 @@ async function createMainWindow() {
 
   const initialRoutePath = "/";
   const initialUrl = new URL(initialRoutePath, `${targetUrl}/`).toString();
-  const createdWindow = mainWindow;
   try {
     await createdWindow.loadURL(initialUrl);
     writeStartupLog(`createMainWindow:loaded ${initialUrl}`);
@@ -5226,6 +5228,7 @@ async function pickSystemFile(options) {
 }
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   writeStartupLog("app:ready");
   let phaseStart = performance.now();
   const startupPhases = {};

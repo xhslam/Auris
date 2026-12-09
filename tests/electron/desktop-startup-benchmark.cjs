@@ -8,7 +8,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
-const { setTimeout: sleep } = require("node:timers/promises");
+const { installFrameObserver, measureFirstReviewAction } = require("./desktop-startup-observer.cjs");
+const previousObserver = require("./desktop-startup-reference.cjs");
 
 const LABELS = ["v1.0.51", "v1.0.52", "candidate"];
 const TIMEOUT = 115_000; // Includes the previous release's 90s failure path.
@@ -103,20 +104,10 @@ async function sample(exe, version, job, report, conflict) {
       BrowserWindow.getAllWindows().forEach(seen);
     })).then(v => { row.visibleMs = v.at - start; row.visibilityMeasurement = v.method; });
     const reviewer = (async () => {
+      await app.context().addInitScript(installFrameObserver, "document-start");
       const page = await app.firstWindow({ timeout: remaining() });
-      const today = page.locator('section[aria-label="今日复习"]');
-      // An SSR-painted button may appear before hydration. Wait for the observable state
-      // transition; retry a click if hydration had not attached the first handler.
-      const go = today.getByRole("button", { name: /^全部条目/ });
-      const library = page.locator('section[aria-label="全部知识点"]');
-      await go.waitFor({ state: "visible", timeout: remaining() });
-      row.reviewPaintedMs = ms();
-      while (!(await library.isVisible())) {
-        if (ms() >= TIMEOUT) throw new Error("Review control did not become interactive");
-        if (await go.isVisible()) await go.click({ timeout: Math.min(2_000, remaining()) }).catch(() => {});
-        if (!(await library.isVisible())) await sleep(60);
-      }
-      row.interactiveMs = ms();
+      Object.assign(row, await measureFirstReviewAction(page, { start, elapsed: ms, remaining }));
+      assert.equal(row.firstFrameMissed, false, "Review was already visible before the benchmark observer attached");
       const url = new URL(page.url());
       assert.equal(url.protocol, "http:"); assert.equal(url.hostname, "127.0.0.1");
       if (conflict) assert.notEqual(url.port, "3000");
@@ -199,7 +190,8 @@ async function main() {
     await fs.access(exe);
   }
   const report = { candidateSha: process.env.GITHUB_SHA || null, osRelease: os.release(), cpus: os.cpus().length,
-    methodology: "Fresh process/profile/Vault; OS disk cache not flushed. Launch through Playwright; smoke isolation bypasses singleton lock, no override/externally started Next. Visible = native show (or marked upper bound); interactive = observed result of clicking Review's All items.",
+    observerVersion: "renderer-frame/trusted-click-v1", previousObserver,
+    methodology: "Fresh process/profile/Vault; OS disk cache not flushed. Launch through Playwright; smoke isolation bypasses singleton lock, no override/externally started Next. Visible = native show (or marked upper bound); interactive = first renderer frame showing the library after a trusted click. Button appearance, hit-test readiness, trusted input and resulting frame use the renderer clock; controller observation times are separate. Older polling observations are historical, not inputs to this run’s gate.",
     rows: [] };
   const save = () => fs.writeFile(path.join(out, "results.json"), JSON.stringify(report, null, 2) + "\n");
   for (const job of plan()) {
