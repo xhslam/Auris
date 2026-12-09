@@ -283,7 +283,8 @@ describe("NotesPageClient", () => {
     expect(screen.queryByText("正在加载文件…")).not.toBeInTheDocument();
   });
 
-  it.each([false, true])("restores a root-scoped note before listing only when there is no draft (%s)", async (hasDraft) => {
+  it.each(["none", "already-saved", "divergent"] as const)(
+    "restores a root-scoped note before listing only if its recovery state allows it (%s)", async (draftState) => {
     const root = "C:/vault";
     const activePath = "notes/zzz-last.md";
     const body = "# Zzz Last\n\nOnly the resumed note has this text.\n";
@@ -296,8 +297,11 @@ describe("NotesPageClient", () => {
       fileName: relativePath.split("/").at(-1)!, mtime: "2026-12-09T00:00:00.000Z", size: body.length,
     }));
     await captureNotesHotExitWorkspace(root, { ...createWorkspaceState(), activePath, openTabs: [activePath] });
-    if (hasDraft) await captureNotesRecoveryDraft({
-      vaultRoot: root, path: activePath, baseRawSource: body, rawSource: body + " Recovered draft.",
+    if (draftState !== "none") await captureNotesRecoveryDraft({
+      vaultRoot: root,
+      path: activePath,
+      baseRawSource: "# Original before save",
+      rawSource: draftState === "already-saved" ? body : body + " Recovered draft.",
     });
     const listing = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["vault"]["listFiles"]>>>();
     const listFiles = desktopBridge.vault.listFiles.bind(desktopBridge.vault);
@@ -310,25 +314,25 @@ describe("NotesPageClient", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(150); });
       expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith(root, "names-only");
       expect(screen.queryByRole("tree")).not.toBeInTheDocument();
-      if (hasDraft) {
-        expect(desktopBridge.vault.readFile).not.toHaveBeenCalled();
-        return;
-      }
       expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith(activePath, root);
-      const editor = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
-      expect(editor).toHaveTextContent("Only the resumed note has this text.");
-      const view = editor.__notesRichEditorView;
-      if (!view) throw new Error("Editor isn't accepting edits before the directory listing.");
-      await act(async () => {
-        view.dispatch(view.state.tr.insertText(" Early edit.", view.state.doc.content.size - 1));
-      });
-      expect(editor).toHaveTextContent("Early edit.");
-      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-      await act(async () => {
-        fireEvent.keyDown(window, { key: "s", ctrlKey: true });
-        await vi.advanceTimersByTimeAsync(200);
-      });
-      expect(desktopBridge.vault.saveFile).toHaveBeenCalledExactlyOnceWith(activePath, expect.stringContaining("Early edit."), root);
+      if (draftState === "divergent") {
+        expect(screen.queryByTestId("notes-prosemirror-host")).not.toBeInTheDocument();
+      } else {
+        const editor = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+        expect(editor).toHaveTextContent("Only the resumed note has this text.");
+        const view = editor.__notesRichEditorView;
+        if (!view) throw new Error("Editor isn't accepting edits before the directory listing.");
+        await act(async () => {
+          view.dispatch(view.state.tr.insertText(" Early edit.", view.state.doc.content.size - 1));
+        });
+        expect(editor).toHaveTextContent("Early edit.");
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(desktopBridge.vault.saveFile).toHaveBeenCalledExactlyOnceWith(activePath, expect.stringContaining("Early edit."), root);
+      }
     } finally {
       await act(async () => {
         const rows = listFiles();
@@ -337,7 +341,10 @@ describe("NotesPageClient", () => {
         await vi.runAllTimersAsync();
       });
     }
-    expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Early edit.");
+    expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent(
+      draftState === "divergent" ? "Recovered draft." : "Early edit.",
+    );
+    if (draftState === "divergent") expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
   });
 
   it("starts the exact restored body's read before crawling, but never stalls the tree for a stuck read", async () => {

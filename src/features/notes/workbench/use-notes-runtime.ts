@@ -316,19 +316,24 @@ export function useNotesRuntime(prioritizeLastNote = true) {
   const restoreStartupDocument = useCallback(async (path: string, root: string) => {
     const generation = currentGenerationRef.current;
     if (client.rootPath !== root || currentRootIdRef.current !== root) return;
+    let pendingSources: string[];
     try {
-      // Recovery drafts retain precedence over the saved disk body. Don't
-      // expose an editable restored note if its pending draft is still waiting
-      // for the authoritative reconciliation, or recovery can't be checked.
-      if ((await listNotesRecoveryDrafts(root)).some((draft) => draft.path === path)) return;
+      pendingSources = (await listNotesRecoveryDrafts(root))
+        .filter((draft) => draft.path === path)
+        .map((draft) => draft.rawSource);
     } catch { return; }
     if (!isMountedRef.current || currentGenerationRef.current !== generation || client.rootPath !== root) return;
-    const next = await vaultStore.restoreColdDocument(path, root);
+    // A close immediately after an atomic save can leave recovery cleanup
+    // pending. Only a byte-for-byte match with the current disk body may take
+    // the early path; divergent or missing files still use normal recovery.
+    const next = await vaultStore.restoreColdDocument(
+      path, root, (document) => pendingSources.every((source) => source === document.rawSource),
+    );
     if (!isMountedRef.current || currentGenerationRef.current !== generation ||
         client.rootPath !== root || next.rootPath !== root ||
         next.revision == null || next.revision <= committedRevisionRef.current) return;
     committedRevisionRef.current = next.revision;
-    startTransition(() => setSnapshot(next));
+    setSnapshot(next);
   }, [client, vaultStore]);
 
   const rebuildIndex = useCallback(async () => {

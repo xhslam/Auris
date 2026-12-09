@@ -657,7 +657,11 @@ export function createVaultStore(
   // Restore only an exact, already-authorized path for the current root.
   // This snapshot deliberately stays "unlisted": browsing and search cannot
   // mistake the one document for an authoritative directory transaction.
-  async function restoreColdDocument(path: string, root: string): Promise<VaultSnapshot> {
+  async function restoreColdDocument(
+    path: string,
+    root: string,
+    matchesRecoveryDraft: (document: NoteDocument) => boolean = () => true,
+  ): Promise<VaultSnapshot> {
     const stat = client.statEntry;
     if (!client.rootScopedIo || !stat || root !== client.rootPath ||
         normalizeVaultPath(path) !== path || path.split("/").some((part) => !part || part === "." || part === "..") ||
@@ -673,7 +677,7 @@ export function createVaultStore(
       const entry = await stat(path, root);
       if (!canPublish() || !entry || entry.path !== path || !isEditableFile(entry)) return snapshot;
       const loaded = await loadEntry(entry, root, false);
-      if (!canPublish() || !loaded.document) return snapshot;
+      if (!canPublish() || !loaded.document || !matchesRecoveryDraft(loaded.document)) return snapshot;
       storeLoadedEntry(loaded);
       snapshot = { ...snapshot, documents: [loaded.document], revision: ++revision };
     } catch {
