@@ -3,6 +3,7 @@ import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import { useNotesDocuments } from "@/features/notes/workbench/use-notes-documents";
+import { clearAllPendingNoteSaves } from "@/features/notes/workbench/notes-pending-saves";
 import { createWorkspaceState, openWorkspacePath } from "@/features/notes/workspace/workspace-store";
 import { useWorkspacePersistence } from "@/components/notes-v2/use-workspace-persistence";
 import { loadWorkspaceState } from "@/features/notes/workspace/workspace-storage";
@@ -65,6 +66,9 @@ function createWorkspace() {
 
 describe("useNotesDocuments save integrity", () => {
   beforeEach(() => {
+    // These independent clients reuse a path; a prior fixture's in-flight
+    // save marker is not part of the next fixture's disk state.
+    clearAllPendingNoteSaves();
     window.localStorage.clear();
     window.shadowingDesktop = undefined;
     resetNotesRecoveryMigrationForTests();
@@ -278,9 +282,11 @@ describe("useNotesDocuments save integrity", () => {
     const remoteV2 = "# Daily\n\nRemote v2";
     const refreshSnapshot = vi.fn(async () => createSnapshot(remoteV2));
     const setErrorMessage = vi.fn();
+    let onDisk = remoteV1;
+    const writeFile = vi.fn(async () => undefined);
     const client = createClient({
-      readFile: vi.fn(async () => remoteV2),
-      writeFile: vi.fn(async () => undefined),
+      readFile: vi.fn(async () => onDisk),
+      writeFile,
     });
     const { result, rerender } = renderHook(
       ({ snapshot }) =>
@@ -302,7 +308,14 @@ describe("useNotesDocuments save integrity", () => {
       expect(result.current.writeConflict?.remoteRawSource).toBe(remoteV1),
     );
 
+    expect(client.readFile).toHaveBeenCalledWith(NOTE_PATH);
+
+    // Change the disk after the first version was independently confirmed
+    // and shown. The confirmation click must not apply that stale decision.
+    onDisk = remoteV2;
     await act(async () => result.current.handleKeepWriteConflict());
+
+    expect(writeFile).not.toHaveBeenCalled();
 
     expect(refreshSnapshot).toHaveBeenCalledWith({
       eagerPaths: [NOTE_PATH],
