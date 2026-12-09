@@ -20,7 +20,7 @@ jobs:
   vault-save:
     if: >-
       github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
-      ((github.head_ref == 'fix/vault-incremental-save' || github.head_ref == 'fix/vault-cold-loading') &&
+      ((github.head_ref == 'fix/vault-incremental-save' || github.head_ref == 'fix/vault-cold-loading' || github.head_ref == 'fix/notes-save-conflict') &&
       github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false

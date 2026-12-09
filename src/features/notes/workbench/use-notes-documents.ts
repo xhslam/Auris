@@ -155,6 +155,10 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const deriveTimerRef = useRef<Map<string, number>>(new Map());
   const saveBaselineRef = useRef<Map<string, string | null>>(new Map());
   const awaitingSavedSnapshotRef = useRef(new Map<string, { previousSource: string | null }>());
+  const verifiedConflictCandidatesRef = useRef(new Map<string, {
+    revision: number | string;
+    baseline: string;
+  }>());
   const saveMetaRef = useRef<Map<string, NoteSaveMeta>>(new Map());
   const dirtyPathsRef = useRef<Record<string, boolean>>({});
   const documentsRef = useRef<NoteDocument[]>([]);
@@ -180,7 +184,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const cancelPendingResume = useCallback(() => {
     resumeConsumedRef.current = true;
   }, []);
-  const restoredRecoveryPathsRef = useRef<Set<string>>(new Set());
+  const settledRecoveryPathsRef = useRef<Set<string>>(new Set());
 
   const [liveDocuments, setLiveDocuments] = useState<LiveNoteDocuments>({});
   const [backlinksIndex, setBacklinksIndex] = useState<
@@ -214,11 +218,12 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     recoveryPendingDraftRef.current.clear();
     saveBaselineRef.current.clear();
     awaitingSavedSnapshotRef.current.clear();
+    verifiedConflictCandidatesRef.current.clear();
     saveMetaRef.current.clear();
     saveChainRef.current.clear();
     mutationPathsRef.current.clear();
     pendingChangedDocumentsRef.current.clear();
-    restoredRecoveryPathsRef.current.clear();
+    settledRecoveryPathsRef.current.clear();
     dirtyPathsRef.current = {};
     liveDocumentsRef.current = {};
     documentsRef.current = [];
@@ -425,10 +430,18 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   }, [dropCleanLiveDocument]);
 
   useEffect(() => {
+    const candidates = verifiedConflictCandidatesRef.current;
+    return () => candidates.clear();
+  }, []);
+
+  useEffect(() => {
     if (snapshot.rootPath !== client.rootPath || snapshot.generatedAt === new Date(0).toISOString()) return;
     const currentDirtyPaths = dirtyPathsRef.current;
+    const revision = snapshot.revision ?? snapshot.generatedAt;
+    const candidates = verifiedConflictCandidatesRef.current;
 
     snapshot.documents.forEach((document) => {
+      if (candidates.get(document.path)?.revision !== revision) candidates.delete(document.path);
       const existing = saveMetaRef.current.get(document.path);
 
       if (!existing) {
@@ -473,13 +486,36 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         existing.lastDiskContent !== null &&
         document.rawSource !== existing.lastDiskContent
       ) {
-        const localDocument = liveDocumentsRef.current[document.path];
-
-        setWriteConflict({
-          expectedRawSource: existing.lastDiskContent,
-          localRawSource: localDocument?.rawSource ?? document.rawSource,
-          path: document.path,
-          remoteRawSource: document.rawSource,
+        // A watcher can publish bytes from before our own write. Use that
+        // projection only as a hint, not as authority to interrupt the editor.
+        const { path } = document;
+        const baseline = existing.lastDiskContent;
+        const previous = candidates.get(path);
+        if (previous?.revision === revision && previous.baseline === baseline) return;
+        const candidate = { revision, baseline };
+        candidates.set(path, candidate);
+        const expectedRoot = client.rootScopedIo ? renderedRoot ?? undefined : undefined;
+        const diskRead = expectedRoot === undefined
+          ? client.readFile(path)
+          : client.readFile(path, expectedRoot);
+        void diskRead.then((remoteRawSource) => {
+          if (candidates.get(path) !== candidate || vaultScopeRef.current !== renderScope ||
+              client.rootPath !== renderedRoot || !dirtyPathsRef.current[path] ||
+              mutationPathsRef.current.has(path) || hasPendingNoteSave(path) ||
+              saveMetaRef.current.get(path)?.isMissing ||
+              saveMetaRef.current.get(path)?.lastDiskContent !== baseline ||
+              remoteRawSource === baseline) return;
+          const localDocument = liveDocumentsRef.current[path];
+          if (!localDocument) return;
+          setWriteConflict({
+            expectedRawSource: baseline,
+            localRawSource: localDocument.rawSource,
+            path,
+            remoteRawSource,
+          });
+        }).catch(() => {
+          // The write path still checks the actual disk before saving.
+          if (candidates.get(path) === candidate) candidates.delete(path);
         });
       }
     });
@@ -498,7 +534,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         isMissing: true,
       });
     });
-  }, [adoptCleanDiskDocument, client.rootPath, dirtyPaths, snapshot.documents, snapshot.entries, snapshot.generatedAt, snapshot.rootPath]);
+  }, [adoptCleanDiskDocument, client, dirtyPaths, renderedRoot, renderScope, snapshot]);
 
   const previousBacklinksIndexRef = useRef<Record<string, string[]>>({});
   const previousDerivedDocumentsRef = useRef<Map<string, NoteDocument>>(new Map());
@@ -858,6 +894,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         void clearNotesRecoveryDraft(path, client.rootPath);
         saveBaselineRef.current.delete(path);
         awaitingSavedSnapshotRef.current.delete(path);
+        verifiedConflictCandidatesRef.current.delete(path);
         saveMetaRef.current.delete(path);
         delete dirtyPathsRef.current[path];
       });
@@ -923,6 +960,9 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         return;
       }
 
+      // This live edit takes precedence over any recovery read still in
+      // flight. Leave persisted drafts intact for actual future recovery.
+      settledRecoveryPathsRef.current.add(path);
       awaitingSavedSnapshotRef.current.delete(path);
       const expectedRawSource = saveBaselineRef.current.has(path)
         ? (saveBaselineRef.current.get(path) ?? null)
@@ -979,10 +1019,6 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   );
 
   useEffect(() => {
-    restoredRecoveryPathsRef.current.clear();
-  }, [client.rootPath]);
-
-  useEffect(() => {
     // An empty initial snapshot is not evidence that a file is missing. The
     // runtime learns the vault root before its asynchronous listing completes.
     // Classifying recovery here used to latch isMissing and disable autosave
@@ -1006,14 +1042,14 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         const recoveryPathsToLoad = drafts
           .map((draft) => draft.path)
           .filter(
-            (path) => entryPaths.has(path) && !loadedPaths.has(path),
+            (path) => !settledRecoveryPathsRef.current.has(path) && entryPaths.has(path) && !loadedPaths.has(path),
           );
         const shouldPreloadRecovery =
           Boolean(ensureDocuments) && recoveryPathsToLoad.length > 0;
         const ensuredSnapshot = shouldPreloadRecovery
           ? await ensureDocuments!(recoveryPathsToLoad)
           : null;
-        if (cancelled) return;
+        if (cancelled || snapshot.rootPath !== client.rootPath) return;
         if (shouldPreloadRecovery && !ensuredSnapshot) {
           return;
         }
@@ -1021,7 +1057,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           ensuredSnapshot?.documents ?? snapshot.documents;
 
         drafts.forEach((draft) => {
-          if (restoredRecoveryPathsRef.current.has(draft.path)) return;
+          if (settledRecoveryPathsRef.current.has(draft.path)) return;
           const diskDocument = findDocumentByPath(
             availableDocuments,
             draft.path,
@@ -1034,7 +1070,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
             return;
           }
 
-          restoredRecoveryPathsRef.current.add(draft.path);
+          settledRecoveryPathsRef.current.add(draft.path);
           const baseRawSource =
             draft.baseRawSource === undefined
               ? (diskDocument?.rawSource ?? null)
@@ -1214,6 +1250,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       delete nextDirty[oldPath];
       saveBaselineRef.current.delete(oldPath);
       awaitingSavedSnapshotRef.current.delete(oldPath);
+      verifiedConflictCandidatesRef.current.delete(oldPath);
       saveMetaRef.current.delete(oldPath);
       nextLive[write.path] = createNoteDocument({ path: write.path, rawSource: write.rawSource, mtime: null });
       saveBaselineRef.current.set(write.path, baseline);
