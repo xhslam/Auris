@@ -64,3 +64,22 @@ test("real double-launch evidence distinguishes early delivery from focus after 
   const failed = eventsFrom(log(["app:second-instance:recovery-failed Error: Timed out ..."]));
   assert.equal(failed.fault, true); assert.equal(failed.received, false);
 });
+
+test("packaged Notes A/B balances launch position and rejects missing/false evidence", () => {
+  const notes = require("./desktop-startup-notes.cjs");
+  const jobs = notes.plan();
+  assert.deepEqual(jobs.map(x => x.label), ["v1.0.52","candidate","candidate","v1.0.52","v1.0.52","candidate","candidate","v1.0.52"]);
+  const m = { nav: 1020, tree: 1030, firstBody: 1040, firstSelect: 1045, firstInput: 1050, firstApplied: 1060,
+    secondSelect: 1080, secondBody: 1090, secondInput: 1100, secondApplied: 1110 };
+  const disk = { first: 1070, second: 1120 };
+  const metric = notes.times(1000, m, disk);
+  assert.equal(metric.navToFirstEditMs, 40); assert.equal(metric.processToFirstEditMs, 60); assert.equal(metric.firstAutoOpened, true);
+  assert.throws(() => notes.times(1000, { ...m, firstInput: undefined }, disk));
+  assert.throws(() => notes.times(1000, { ...m, firstApplied: 1030 }, disk));
+  assert.throws(() => notes.times(1000, m, { ...disk, second: 1040 }));
+  const rows = jobs.map(j => ({ ...j, passed: true, ...metric }));
+  assert.deepEqual(notes.summarize(rows).problems, []);
+  assert(notes.summarize(rows.slice(1)).problems.length > 0);
+  for (const r of rows.filter(x => x.label === "candidate")) r.navToFirstEditMs += 1001;
+  assert(notes.summarize(rows).problems.some(x => x.includes("navToFirstEditMs")));
+});

@@ -40,6 +40,7 @@ jobs:
           npm run desktop:assemble:win
           npx --no-install electron-builder --win --x64 --dir --config.npmRebuild=false --publish never
       - name: Download published baselines and verify SHA-256
+        id: baselines
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +76,9 @@ jobs:
       - name: Two genuine launches sharing one isolated profile
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
         run: node tests/electron/desktop-startup-relaunch.cjs
+      - name: Packaged Notes cold open, edit, save and switch (10k)
+        if: ${{ !cancelled() && steps.baselines.outcome == 'success' }}
+        run: node tests/electron/desktop-startup-notes.cjs
       - name: Upload synthetic measurements only (no installers or user data)
         if: always()
         uses: actions/upload-artifact@v4
@@ -85,5 +89,6 @@ jobs:
             startup-verify-evidence/release-assets.json
             startup-verify-evidence/double-launch.json
             startup-verify-evidence/double-launch-review.png
+            startup-verify-evidence/packaged-notes.json
           if-no-files-found: warn
           retention-days: 7
