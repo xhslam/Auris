@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
+const { setTimeout: sleep } = require("node:timers/promises");
 const { installFrameObserver, measureFirstReviewAction } = require("./desktop-startup-observer.cjs");
 const previousObserver = require("./desktop-startup-reference.cjs");
 
