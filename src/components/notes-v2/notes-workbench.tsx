@@ -356,12 +356,23 @@ export function NotesWorkbench({
   );
   const [isTerminalSplitOpen, setIsTerminalSplitOpen] = useState(false);
   useEffect(() => {
-    if (!desktopTerminal) return;
-    // Prewarm code after Notes mounts, without listing/restoring or running
-    // any Shell. Opening a terminal need not download xterm on the click path.
-    const timer = setTimeout(() => { void loadNotesTerminalRuntime().catch(() => undefined); }, 250);
-    return () => clearTimeout(timer);
-  }, [desktopTerminal]);
+    // A slow Vault must not race optional terminal chunks for the first
+    // editor. An explicit open still loads xterm alongside session recovery.
+    if (!desktopTerminal || !editorBridgePath || editorBridgePath !== activePath) return;
+    let idleId: number | undefined;
+    const timer = window.setTimeout(() => {
+      const load = () => { void loadNotesTerminalRuntime().catch(() => undefined); };
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(load, { timeout: 1500 });
+      } else {
+        load();
+      }
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+    };
+  }, [activePath, desktopTerminal, editorBridgePath]);
   const [isBrowserPaneOpen, setIsBrowserPaneOpen] = useState(false);
   // Match VMark's deferred activation: once shown, keep xterm's screen intact
   // while the side pane is hidden. Raw ANSI replay cannot restore a TUI screen.

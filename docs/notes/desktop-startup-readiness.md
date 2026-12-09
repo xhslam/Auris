@@ -65,3 +65,34 @@ existing getters still initialize them on first access. Runtime window-state
 storage remains on the startup path. Fixtures are now fully generated before
 the timed series to avoid per-run bulk create/delete activity near startup.
 This is a hypothesis-driven change; compare only within each new Windows run.
+
+
+## Obsidian comparison: measure the workflow, not just first paint
+
+Obsidian's [Startup time help](https://obsidian.md/help/Help%20and%20support)
+separates application launch, Vault loading and workspace/tab restoration.
+Its [changelog](https://obsidian.md/changelog/) reports that large Vaults index
+while a note is open. These are observable design signals, not claims about
+Obsidian's closed implementation, cache format or performance on a synthetic
+Auris corpus.
+
+The released desktop name-only listing separates authoritative tree discovery
+from speculative reads of the first document. The existing source Electron
+Vault regression starts a separate production renderer and navigates straight
+to Notes. It guards library I/O and saving, but does not measure the complete
+installed-app path the user experiences.
+
+Add the installed Windows path as a separate measurement: launch a fresh
+process with an isolated profile, click Notes through the real sidebar, wait
+for the 10k corpus tree and its selected note, then prove the editor accepts
+an actual change and that it persists. Report launch → Notes, Notes → tree,
+and note click → editable, as well as total elapsed. Don't count a visible
+window, tree, or loading placeholder as a usable editor. Keep Review, port
+conflict, overlapping launch, save/external-edit and cross-Vault guards, and
+do not change the default startup destination based on a benchmark result.
+
+Notes now waits until its editor bridge represents the foreground document before
+idle-loading optional xterm chunks. Explicit terminal open still starts the
+existing loader in parallel with session recovery, and editor changes cancel
+an obsolete idle callback. This avoids optional work in the first-note interval;
+it is not a measured speedup until the installed Windows comparison runs.
