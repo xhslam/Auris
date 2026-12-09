@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Toaster, toast } from "sonner";
+import { useSearchParams } from "next/navigation";
 import { DesktopAppFrame } from "@/components/desktop/desktop-app-frame";
 import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import {
@@ -12,7 +13,6 @@ import {
 import { setNoteTags } from "@/features/notes/documents/note-tags";
 import { formatMarkdownChecked } from "@/features/notes/formatting/cjk-formatter";
 import { loadCjkFormattingSettings } from "@/features/notes/formatting/cjk-formatting-store";
-import { buildNoteHtmlExport } from "@/features/notes/export/note-export";
 import { sanitizeNoteFileName } from "@/features/notes/note-model";
 import type { DesktopExternalMarkdownFile } from "@/platform/desktop/desktop-bridge";
 import { getDesktopBridge } from "@/platform/desktop/desktop-runtime";
@@ -53,6 +53,11 @@ function getExternalMarkdownConflictHash(error: unknown) {
 const subscribeHydration = () => () => {};
 const clientReady = () => true;
 const serverReady = () => false;
+
+export function NotesRouteClient() {
+  const search = useSearchParams();
+  return <NotesPageClient resumeNoteId={search?.get("resumeNoteId") ?? null} />;
+}
 
 export function NotesPageClient(props: NotesPageClientProps) {
   // Notes reads the native vault and Nia bridges during its first render.
@@ -600,6 +605,7 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
       return;
     }
     try {
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeExternalDocument);
       const baseName = sanitizeNoteFileName(activeExternalDocument.basename || "note");
       await getFileExportService().exportText(`${baseName}.html`, html, "text/html;charset=utf-8");
@@ -614,6 +620,7 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
       return;
     }
     try {
+      const { buildNoteHtmlExport } = await import("@/features/notes/export/note-export");
       const html = buildNoteHtmlExport(activeExternalDocument);
       const baseName = sanitizeNoteFileName(activeExternalDocument.basename || "note");
       await getFileExportService().exportPdf(`${baseName}.pdf`, html);

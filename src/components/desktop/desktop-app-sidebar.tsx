@@ -342,6 +342,8 @@ function DesktopSidebarLink({
     );
   }
 
+  // The rail already warms destinations on intent. Disable the duplicate
+  // viewport-triggered work before the current workspace can accept input.
   return (
     <Link
       aria-label={item.label}
@@ -352,6 +354,7 @@ function DesktopSidebarLink({
       onClick={handleClick}
       onFocus={handleFocus}
       onMouseEnter={handleMouseEnter}
+      prefetch={false}
       title={item.label}
     >
       <span className="desktop-app-sidebar__link-leading">

@@ -23,9 +23,7 @@ const {
 } = require("electron");
 const { createApplicationMenuTemplate } = require("./menu-template.cjs");
 const { recoverSecondInstance } = require("./second-instance-recovery.cjs");
-const { createAiLibraryRepository } = require("./ai-library-db.cjs");
 const { getExtractorScriptForProvider } = require("./ai-extractors/index.cjs");
-const { createLocalHistoryRepository } = require("./local-history-db.cjs");
 const {
   createDefaultRuntimeState,
   createRuntimeStateRepository,
@@ -73,14 +71,13 @@ const {
   parseVaultMediaUrl,
   parseVideoVariantPlaybackUrl,
 } = require("./video-media-protocol.cjs");
-const { createVideoLibraryRepository } = require("./video-library-db.cjs");
 const { createVoiceEngineRuntime } = require("./voice-engine-runtime.cjs");
 const {
   findOpenPort,
   findResponsiveServerUrl,
   waitForPort,
 } = require("./utils/find-open-port.cjs");
-const { createNextServerLaunchPlan } = require("./next-server-launch.cjs");
+const { createNextServerLaunchPlan, launchRendererWithRetry } = require("./next-server-launch.cjs");
 const { createBrowserCapabilities } = require("./browser/browser-capabilities.cjs");
 const { createBrowserApprovalManager } = require("./browser/browser-approvals.cjs");
 const { createBrowserAuditLog } = require("./browser/browser-audit.cjs");
@@ -259,6 +256,11 @@ const VIDEO_LIBRARY_MANAGED_DIRS = new Set([
   "transcodes",
 ]);
 const DEV_SERVER_TIMEOUT_MS = 90_000;
+const PACKAGED_SERVER_ATTEMPT_MS = [15_000, 30_000];
+const desktopHandlersReady = Promise.withResolvers();
+void desktopHandlersReady.promise.catch(() => {});
+let desktopStartupFinished = false;
+let secondInstanceRecoveryPromise = null;
 const DEFAULT_WINDOW_HEIGHT = 900;
 const DEFAULT_WINDOW_WIDTH = 1400;
 const MAX_RICH_CLIPBOARD_HTML_BYTES = 40 * 1024 * 1024;
@@ -287,6 +289,9 @@ let mainWindowCreationPromise = null;
 let nextProcess = null;
 let nextProcessReady = false;
 let nextServerStartPromise = null;
+let nextServerStartController = null;
+let nextServerStopPromise = null;
+const rendererStartupStopped = new Error("Renderer startup stopped.");
 let nextServerUrl = null;
 let desktopConfig = createDefaultDesktopConfig();
 let pluginRuntime = createEmptyPluginRuntime();
@@ -1423,6 +1428,7 @@ function getAiLibraryRepository() {
   }
 
   try {
+    const { createAiLibraryRepository } = require("./ai-library-db.cjs");
     aiLibraryRepository = createAiLibraryRepository(getAiLibraryDbPath());
   } catch (error) {
     writeStartupLog(`aiLibraryRepository:error ${error?.stack ?? error}`);
@@ -1438,6 +1444,7 @@ function getLocalHistoryRepository() {
   }
 
   try {
+    const { createLocalHistoryRepository } = require("./local-history-db.cjs");
     localHistoryRepository = createLocalHistoryRepository({
       databasePath: getLocalHistoryDbPath(),
       trainingAudioDirectory: getTrainingAudioDirectory(),
@@ -2667,6 +2674,7 @@ function getVideoLibraryRepository() {
   try {
     const libraryDataPath = getVideoLibraryDataPath(configuredPath);
 
+    const { createVideoLibraryRepository } = require("./video-library-db.cjs");
     videoLibraryRepository = createVideoLibraryRepository({
       databasePath: getVideoLibraryDbPath(libraryDataPath),
       libraryDataPath,
@@ -3514,7 +3522,8 @@ async function saveVideoLibraryThumbnail(videoId, thumbnail) {
   }
 }
 
-async function startNextServerInternal() {
+async function startNextServerInternal(signal) {
+  signal.throwIfAborted();
   writeStartupLog(`startNextServer:start mode=${isDevMode ? "dev" : "start"}`);
   if (process.env.SHADOWING_DESKTOP_URL) {
     nextServerUrl = process.env.SHADOWING_DESKTOP_URL;
@@ -3533,6 +3542,7 @@ async function startNextServerInternal() {
       Array.from({ length: 20 }, (_, index) => 3000 + index),
       {
         path: "/api/templates",
+        signal,
         validateResponse: (response) => {
           const contentType = String(response.headers["content-type"] ?? "");
 
@@ -3550,6 +3560,7 @@ async function startNextServerInternal() {
       },
     );
 
+    signal.throwIfAborted();
     if (reusableServerUrl) {
       nextServerUrl = reusableServerUrl;
       nextProcessReady = true;
@@ -3558,7 +3569,15 @@ async function startNextServerInternal() {
     }
   }
 
-  const port = await findOpenPort(3000);
+  const budgets = app.isPackaged && !isDevMode ? PACKAGED_SERVER_ATTEMPT_MS : [DEV_SERVER_TIMEOUT_MS];
+  return launchRendererWithRetry(launchOwnedRenderer, budgets, (error, attempt) => {
+    writeStartupLog(`startNextServer:attempt-failed attempt=${attempt} ${error?.message ?? error}`);
+  }, signal);
+}
+
+async function launchOwnedRenderer(timeoutMs, signal) {
+  const port = await findOpenPort(3000, 20, signal);
+  signal.throwIfAborted();
   const launch = createNextServerLaunchPlan({
     isDevelopment: isDevMode,
     isPackaged: app.isPackaged,
@@ -3568,11 +3587,13 @@ async function startNextServerInternal() {
     projectRoot: PROJECT_ROOT,
     resourcesPath: process.resourcesPath,
   });
-
+  const nonce = launch.type === "utility" ? crypto.randomBytes(24).toString("hex") : null;
   const childEnvironment = {
     ...process.env,
     ...launch.env,
+    ...(nonce ? { AURIS_RENDERER_STARTUP_NONCE: nonce } : {}),
   };
+  const lifetime = new AbortController();
   const startedProcess = launch.type === "utility"
     ? utilityProcess.fork(launch.modulePath, launch.args, {
       cwd: launch.cwd,
@@ -3590,62 +3611,99 @@ async function startNextServerInternal() {
   writeStartupLog(
     `startNextServer:spawned type=${launch.type} pid=${startedProcess.pid} port=${port}`,
   );
+  startedProcess.stdout?.on("data", (chunk) => writeNextProcessLog(`stdout: ${String(chunk).trimEnd()}`));
+  startedProcess.stderr?.on("data", (chunk) => writeNextProcessLog(`stderr: ${String(chunk).trimEnd()}`));
 
-  startedProcess.stdout?.on("data", (chunk) => {
-    writeNextProcessLog(`stdout: ${String(chunk).trimEnd()}`);
+  let ready = false;
+  function onFailure(reason, showAfterReady) {
+    writeStartupLog(`startNextServer:renderer-error ${reason}`);
+    lifetime.abort(new Error(`本地界面服务启动失败：${reason}。请查看 electron-next.log。`));
+    if (nextProcess !== startedProcess) return;
+    nextProcess = null;
+    nextProcessReady = false;
+    nextServerUrl = null;
+    if (ready && showAfterReady && mainWindow && !mainWindow.isDestroyed()) {
+      dialog.showErrorBox("桌面应用启动失败", reason);
+    }
+  }
+  startedProcess.once("exit", (code) => onFailure(`renderer exited (code ${code ?? "unknown"})`, Boolean(code)));
+  startedProcess.on("error", (error) => {
+    const ownsFailedAttempt = nextProcess === startedProcess && !ready;
+    onFailure(error?.message ?? String(error), true);
+    if (ownsFailedAttempt) {
+      try { startedProcess.kill(); } catch { /* Already stopped. */ }
+    }
   });
 
-  startedProcess.stderr?.on("data", (chunk) => {
-    writeNextProcessLog(`stderr: ${String(chunk).trimEnd()}`);
-  });
-
-  startedProcess.once("exit", (code) => {
-    writeStartupLog(`startNextServer:renderer-exit code=${code ?? "null"}`);
+  try {
+    await waitForPort(port, timeoutMs, {
+      signal: AbortSignal.any([signal, lifetime.signal]),
+      ...(nonce ? {
+        path: "/api/desktop/renderer-ready",
+        expectedBody: crypto.createHash("sha256").update(nonce).digest("hex"),
+      } : { intervalMs: 250, requestTimeoutMs: 5000 }),
+    });
+    signal.throwIfAborted();
+    if (nextProcess !== startedProcess) throw new Error("Next.js renderer stopped before it became ready.");
+    nextServerUrl = `http://127.0.0.1:${port}`;
+    nextProcessReady = true;
+    ready = true;
+    writeStartupLog(`startNextServer:ready ${nextServerUrl}`);
+    return nextServerUrl;
+  } catch (error) {
     if (nextProcess === startedProcess) {
       nextProcess = null;
-      nextProcessReady = false;
-      nextServerUrl = null;
+      // Let the owned process release its port before trying a replacement.
+      // Normal boots keep the existing origin and its persisted renderer data.
+      await new Promise((resolve) => {
+        const timer = setTimeout(done, 750);
+        function done() {
+          clearTimeout(timer);
+          startedProcess.removeListener("exit", done);
+          resolve();
+        }
+        startedProcess.once("exit", done);
+        try { if (!startedProcess.kill()) done(); } catch { done(); }
+      });
     }
-    if (code && mainWindow && !mainWindow.isDestroyed()) {
-      dialog.showErrorBox(
-        "桌面应用启动失败",
-        `Next.js renderer exited early with code ${code}.`,
-      );
-    }
-  });
-
-  await waitForPort(port, DEV_SERVER_TIMEOUT_MS);
-  if (nextProcess !== startedProcess) {
-    throw new Error("Next.js renderer stopped before it became ready.");
+    throw error;
   }
-  nextServerUrl = `http://127.0.0.1:${port}`;
-  nextProcessReady = true;
-  writeStartupLog(`startNextServer:ready ${nextServerUrl}`);
-  return nextServerUrl;
 }
 
 async function startNextServer() {
-  if (nextServerUrl && nextProcessReady) {
-    return nextServerUrl;
-  }
+  // Do not let a new renderer race a teardown that still owns the old port.
+  if (nextServerStopPromise) throw rendererStartupStopped;
+  if (nextServerUrl && nextProcessReady) return nextServerUrl;
 
   if (!nextServerStartPromise) {
-    nextServerStartPromise = startNextServerInternal().finally(() => {
-      nextServerStartPromise = null;
+    const controller = new AbortController();
+    nextServerStartController = controller;
+    const startup = startNextServerInternal(controller.signal).finally(() => {
+      if (nextServerStartPromise === startup) {
+        nextServerStartController = null;
+        nextServerStartPromise = null;
+      }
     });
+    nextServerStartPromise = startup;
   }
 
   return nextServerStartPromise;
 }
 
 async function stopNextServer() {
-  if (nextServerStartPromise) {
-    try {
-      await nextServerStartPromise;
-    } catch {
-      // Startup failure already has its own diagnostics; continue cleanup.
-    }
-  }
+  if (nextServerStopPromise) return nextServerStopPromise;
+  nextServerStartController?.abort(rendererStartupStopped);
+  const closing = finishStoppingNextServer().finally(() => {
+    if (nextServerStopPromise === closing) nextServerStopPromise = null;
+  });
+  nextServerStopPromise = closing;
+  return closing;
+}
+
+async function finishStoppingNextServer() {
+  // Abort was sent before waiting, including while the HTTP probe is stalled.
+  // In-flight startup performs the cleanup for the child it owns.
+  await nextServerStartPromise?.catch(() => {});
 
   nextProcessReady = false;
   nextServerUrl = null;
@@ -3756,13 +3814,15 @@ function installMediaPermissionHandlers(window) {
   );
 }
 
+function getMainWindowStartupRoute(lastRoute, hasConfiguredVault) {
+  // Resume Notes only when it was the last workspace on the previous close.
+  // Fresh profiles and other workspaces retain the familiar Home destination.
+  // Never replay arbitrary URLs or query parameters from persisted state.
+  return hasConfiguredVault && lastRoute === "/notes" ? "/notes" : "/";
+}
+
 async function createMainWindow() {
   writeStartupLog("createMainWindow:start");
-  if (focusExistingWindow()) {
-    writeStartupLog("createMainWindow:focused-existing-window");
-    return;
-  }
-
   const targetUrl = await startNextServer();
   const runtimeState = readRuntimeState();
   const windowBounds = runtimeState.windowBounds;
@@ -3776,7 +3836,7 @@ async function createMainWindow() {
     app.dock?.setIcon(appIcon);
   }
 
-  mainWindow = new BrowserWindow({
+  const createdWindow = new BrowserWindow({
     height: windowBounds?.height ?? DEFAULT_WINDOW_HEIGHT,
     ...(appIcon ? { icon: appIcon } : {}),
     minHeight: 700,
@@ -3797,15 +3857,17 @@ async function createMainWindow() {
     x: windowBounds?.x,
     y: windowBounds?.y,
   });
+  mainWindow = createdWindow;
   aiViewManager = createAiViewManager({
     logger: writeStartupLog,
     window: mainWindow,
   });
   installMediaPermissionHandlers(mainWindow);
 
-  mainWindow.once("ready-to-show", () => {
+  createdWindow.once("ready-to-show", () => {
+    if (mainWindow !== createdWindow || createdWindow.isDestroyed()) return;
     writeStartupLog("createMainWindow:ready-to-show");
-    mainWindow?.show();
+    createdWindow.show();
   });
 
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -3840,45 +3902,49 @@ async function createMainWindow() {
       }
     });
 
-  mainWindow.on("closed", () => {
+  createdWindow.on("closed", () => {
+    if (mainWindow !== createdWindow) return;
     writeStartupLog("createMainWindow:closed");
     aiViewManager?.dispose?.();
     aiViewManager = null;
     mainWindow = null;
   });
 
-  const initialRoutePath = "/";
+  const initialRoutePath = getMainWindowStartupRoute(runtimeState.lastRoute, Boolean(desktopConfig.vaultPath));
   const initialUrl = new URL(initialRoutePath, `${targetUrl}/`).toString();
   try {
-    await mainWindow.loadURL(initialUrl);
+    await createdWindow.loadURL(initialUrl);
     writeStartupLog(`createMainWindow:loaded ${initialUrl}`);
   } catch (error) {
     if (error?.code === "ERR_ABORTED" || String(error?.message).includes("ERR_ABORTED")) {
       writeStartupLog(`createMainWindow:loadURL-aborted ${error?.message ?? error}`);
     } else {
+      if (mainWindow === createdWindow && !createdWindow.isDestroyed()) createdWindow.destroy();
       throw error;
     }
   }
-  if (browserWindowManager?.attachEmbeddedHost) {
-    await browserWindowManager.attachEmbeddedHost({ hostWindow: mainWindow });
+  if (mainWindow === createdWindow && !createdWindow.isDestroyed() && browserWindowManager?.attachEmbeddedHost) {
+    await browserWindowManager.attachEmbeddedHost({ hostWindow: createdWindow });
   }
 }
 
 async function ensureMainWindow() {
+  // mainWindow is assigned before loadURL resolves. Join that generation
+  // instead of showing a blank window or replacing its initial navigation.
+  if (mainWindowCreationPromise) return mainWindowCreationPromise;
   if (focusExistingWindow()) {
     return;
   }
 
-  if (!mainWindowCreationPromise) {
-    mainWindowCreationPromise = createMainWindow().finally(() => {
-      mainWindowCreationPromise = null;
-    });
-  }
-
-  return mainWindowCreationPromise;
+  const creating = createMainWindow().finally(() => {
+    if (mainWindowCreationPromise === creating) mainWindowCreationPromise = null;
+  });
+  mainWindowCreationPromise = creating;
+  return creating;
 }
 
 async function openMainRoute(routePath) {
+  await desktopHandlersReady.promise;
   await ensureMainWindow();
   if (!mainWindow || mainWindow.isDestroyed() || !nextServerUrl) return;
   if (process.platform === "darwin") app.focus({ steal: true });
@@ -3893,7 +3959,7 @@ async function openMainRoute(routePath) {
 }
 
 async function focusNotesForExternalMarkdown() {
-  await app.whenReady();
+  await desktopHandlersReady.promise;
   await ensureMainWindow();
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
@@ -5169,7 +5235,15 @@ async function pickSystemFile(options) {
 }
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   writeStartupLog("app:ready");
+  let phaseStart = performance.now();
+  const startupPhases = {};
+  function stampPhase(name) {
+    const now = performance.now();
+    startupPhases[name] = Math.round(now - phaseStart);
+    phaseStart = now;
+  }
   try {
     const fromShell = await shellPath({ platform: process.platform, env: process.env });
     if (fromShell) {
@@ -5179,7 +5253,9 @@ app.whenReady().then(async () => {
   } catch (error) {
     writeStartupLog(`app:shell-path-error ${error?.message ?? error}`);
   }
+  stampPhase("shellPathMs");
   await readDesktopConfig();
+  stampPhase("configMs");
   // Do not modify global Claude Code settings automatically at startup.
   const desktopIslandNativeHost = new MacDesktopIslandNativeHost({
     app,
@@ -5209,14 +5285,18 @@ app.whenReady().then(async () => {
     settings: desktopConfig.desktopIsland,
   });
   desktopIslandService.start();
-  getAiLibraryRepository();
+  stampPhase("desktopIslandMs");
+  // Window bounds need runtime state. AI, training history and video
+  // repositories are opened by their existing getters on first actual use.
   getRuntimeStateRepository();
-  getLocalHistoryRepository();
-  getVideoLibraryRepository();
+  stampPhase("repositoriesMs");
   await refreshVaultWatcher();
+  stampPhase("vaultWatchMs");
   registerVideoMediaProtocol();
   registerDesktopHandlers();
   installApplicationMenu();
+  stampPhase("handlersMs");
+  writeStartupLog(`app:startup-phases ${JSON.stringify(startupPhases)}`);
   writeStartupLog("app:handlers-registered");
   if (desktopConfig.mcp.enabled && desktopConfig.mcp.startOnLaunch) {
     try {
@@ -5225,14 +5305,24 @@ app.whenReady().then(async () => {
       writeStartupLog(`notes-mcp:startup-error ${error?.stack ?? error}`);
     }
   }
+  desktopHandlersReady.resolve();
   await ensureMainWindow();
+  desktopStartupFinished = true;
+  phaseStart = performance.now();
   initializeBrowserSubsystem(nextServerUrl);
   await browserWindowManager?.attachEmbeddedHost?.({ hostWindow: mainWindow });
+  stampPhase("browserMs");
   initializeNiaSubsystem();
   await initializeNiaCompanionSubsystem();
+  stampPhase("niaMs");
   initializeWorkflowSubsystem();
   initializeBrowserStatusSubsystem();
   installApplicationMenu();
+  stampPhase("workflowAndMenuMs");
+  writeStartupLog(`app:post-window-phases ${JSON.stringify({
+    browserMs: startupPhases.browserMs, niaMs: startupPhases.niaMs,
+    workflowAndMenuMs: startupPhases.workflowAndMenuMs,
+  })}`);
 
   app.on("activate", async () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -5243,6 +5333,8 @@ app.whenReady().then(async () => {
     focusExistingWindow();
   });
 }).catch((error) => {
+  desktopHandlersReady.reject(error);
+  if (error === rendererStartupStopped) return;
   writeStartupLog(`app:startup-error ${error?.stack ?? error}`);
   dialog.showErrorBox(
     "桌面应用启动失败",
@@ -5254,18 +5346,25 @@ app.whenReady().then(async () => {
 app.on("second-instance", (_event, commandLine, workingDirectory) => {
   writeStartupLog("app:second-instance");
   openExternalMarkdownArguments(commandLine, workingDirectory);
-  if (!focusExistingWindow()) {
-    void recoverSecondInstance({
-      ensureWindow: ensureMainWindow,
-      hasWindows: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed()),
-      platform: process.platform,
-      onError: (error) => {
-        writeStartupLog(`app:second-instance:recovery-failed ${error?.stack ?? error}`);
-        dialog.showErrorBox("无法恢复应用窗口", error instanceof Error ? error.message : String(error));
-      },
-      quit: () => app.quit(),
-    });
-  }
+  // While initial boot is in flight it owns the first window and any error.
+  // A second click must not bypass IPC registration or show a second dialog.
+  if (!desktopStartupFinished || secondInstanceRecoveryPromise) return;
+  if (!mainWindowCreationPromise && focusExistingWindow()) return;
+  const recovery = recoverSecondInstance({
+    ensureWindow: ensureMainWindow,
+    hasWindows: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed()),
+    platform: process.platform,
+    onError: (error) => {
+      if (error === rendererStartupStopped) return;
+      writeStartupLog(`app:second-instance:recovery-failed ${error?.stack ?? error}`);
+      dialog.showErrorBox("无法恢复应用窗口", error instanceof Error ? error.message : String(error));
+    },
+    quit: () => app.quit(),
+  }).finally(() => {
+    if (secondInstanceRecoveryPromise === recovery) secondInstanceRecoveryPromise = null;
+  });
+  secondInstanceRecoveryPromise = recovery;
+  void recovery.catch(error => writeStartupLog(`app:second-instance:cleanup-error ${error?.message ?? error}`));
 });
 
 app.on("window-all-closed", async () => {

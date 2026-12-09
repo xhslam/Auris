@@ -5,6 +5,8 @@ import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import {
   createNotesFolderNavigateEvent,
 } from "@/components/notes-v2/notes-navigation";
+import { createWorkspaceState } from "@/features/notes/workspace/workspace-store";
+import { captureNotesHotExitWorkspace, captureNotesRecoveryDraft } from "@/features/notes/persistence/notes-recovery-store";
 import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
 import { getNotesMediaReloadKey } from "@/features/notes/editor/notes-media-reload";
 import { clearAllPendingNoteSaves } from "@/features/notes/workbench/notes-pending-saves";
@@ -279,6 +281,128 @@ describe("NotesPageClient", () => {
     expect(desktopBridge.vault.listFiles).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("notes-v2-loading-state")).not.toBeInTheDocument();
     expect(screen.queryByText("正在加载文件…")).not.toBeInTheDocument();
+  });
+
+  it.each(["none", "already-saved", "divergent"] as const)(
+    "restores a root-scoped note before listing only if its recovery state allows it (%s)", async (draftState) => {
+    const root = "C:/vault";
+    const activePath = "notes/zzz-last.md";
+    const body = "# Zzz Last\n\nOnly the resumed note has this text.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+      ["notes/aaa.md", "# Different note"],
+      [activePath, body],
+    ]);
+    desktopBridge.vault.statFile = vi.fn(async (relativePath) => ({
+      relativePath, absolutePath: root + "/" + relativePath,
+      fileName: relativePath.split("/").at(-1)!, mtime: "2026-12-09T00:00:00.000Z", size: body.length,
+    }));
+    await captureNotesHotExitWorkspace(root, { ...createWorkspaceState(), activePath, openTabs: [activePath] });
+    if (draftState !== "none") await captureNotesRecoveryDraft({
+      vaultRoot: root,
+      path: activePath,
+      baseRawSource: "# Original before save",
+      rawSource: draftState === "already-saved" ? body : body + " Recovered draft.",
+    });
+    const listing = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["vault"]["listFiles"]>>>();
+    const listFiles = desktopBridge.vault.listFiles.bind(desktopBridge.vault);
+    vi.mocked(desktopBridge.vault.listFiles).mockImplementationOnce(() => listing.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+      expect(screen.queryByRole("tree")).not.toBeInTheDocument();
+      expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith(activePath, root);
+      if (draftState === "divergent") {
+        expect(screen.queryByTestId("notes-prosemirror-host")).not.toBeInTheDocument();
+      } else {
+        const editor = screen.getByTestId("notes-prosemirror-host") as NotesRichEditorHostElement;
+        expect(editor).toHaveTextContent("Only the resumed note has this text.");
+        const view = editor.__notesRichEditorView;
+        if (!view) throw new Error("Editor isn't accepting edits before the directory listing.");
+        await act(async () => {
+          view.dispatch(view.state.tr.insertText(" Early edit.", view.state.doc.content.size - 1));
+        });
+        expect(editor).toHaveTextContent("Early edit.");
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(desktopBridge.vault.saveFile).toHaveBeenCalledExactlyOnceWith(activePath, expect.stringContaining("Early edit."), root);
+      }
+    } finally {
+      await act(async () => {
+        const rows = listFiles();
+        await vi.advanceTimersByTimeAsync(90);
+        listing.resolve(await rows);
+        await vi.runAllTimersAsync();
+      });
+    }
+    expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent(
+      draftState === "divergent" ? "Recovered draft." : "Early edit.",
+    );
+    if (draftState === "divergent") expect(desktopBridge.vault.saveFile).not.toHaveBeenCalled();
+  });
+
+  it("starts the exact restored body's read before crawling, but never stalls the tree for a stuck read", async () => {
+    const root = "C:/vault";
+    const path = "notes/zzz-last.md";
+    const source = "# Zzz Last\n\nSaved body.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+      ["notes/aaa.md", "# Other note\n"],
+      [path, source],
+    ]);
+    desktopBridge.vault.statFile = vi.fn(async (relativePath) => ({
+      relativePath, absolutePath: root + "/" + relativePath,
+      fileName: relativePath.split("/").at(-1)!, mtime: "2026-12-09T00:00:00.000Z", size: source.length,
+    }));
+    await captureNotesHotExitWorkspace(root, { ...createWorkspaceState(), activePath: path, openTabs: [path] });
+    const held = Promise.withResolvers<string>();
+    vi.mocked(desktopBridge.vault.readFile).mockImplementationOnce(() => held.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith(path, root);
+      expect(desktopBridge.vault.listFiles).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+      expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+      expect(screen.getByRole("tree")).toBeVisible();
+    } finally {
+      await act(async () => {
+        held.resolve(source);
+        await vi.runAllTimersAsync();
+      });
+    }
+  });
+
+  it("exports the active note to HTML and PDF after the lazy renderer loads", async () => {
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh();
+    const exportText = vi.fn(async () => ({ path: "C:/Downloads/rhythm-drill.html" }));
+    const exportPdf = vi.fn(async () => ({ path: "C:/Downloads/rhythm-drill.pdf" }));
+    desktopBridge.downloads.exportText = exportText;
+    desktopBridge.downloads.exportPdf = exportPdf;
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient resumeNoteId="notes/rhythm-drill.md" />);
+    await act(async () => { await vi.runAllTimersAsync(); });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+    });
+    for (const name of [NOTES_UI_COPY.headerActions.exportHtml, NOTES_UI_COPY.headerActions.exportPdf]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+        await vi.dynamicImportSettled();
+      });
+    }
+    const html = expect.stringContaining("Repeat the rhythm phrase");
+    expect(exportText).toHaveBeenCalledExactlyOnceWith("rhythm-drill.html", html, "text/html;charset=utf-8");
+    expect(exportPdf).toHaveBeenCalledExactlyOnceWith("rhythm-drill.pdf", html, undefined);
   });
 
   it("renders the Vault explorer while its first note is still reading", async () => {

@@ -5,7 +5,7 @@ const {
   BROWSER_CHROME_COMMANDS,
   BROWSER_COMMAND_CHANNEL,
   BROWSER_SNAPSHOT_CHANNEL,
-} = require("./browser-ipc.cjs");
+} = require("../shared/browser-ipc-channels.cjs");
 const {
   NIA_COMMAND_CHANNEL,
   NIA_EVENT_CHANNEL,
@@ -15,7 +15,7 @@ const {
   WORKFLOW_COMMAND_CHANNEL,
   WORKFLOW_EVENT_CHANNEL,
   WORKFLOW_COMMANDS,
-} = require("../workflows/workflow-ipc.cjs");
+} = require("../shared/workflow-ipc-channels.cjs");
 
 const allowed = new Set(BROWSER_CHROME_COMMANDS.filter(
   (command) => command !== "subscribe" && command !== "unsubscribe",

@@ -76,6 +76,80 @@ function createFixture() {
 }
 
 describe("cold Vault opening: progress and isolation", () => {
+  it("looks up the last open note while the complete listing is still blocked", async () => {
+    const heldListing = Promise.withResolvers<VaultEntry[]>();
+    const source = "# Last open";
+    const listEntries = vi.fn(() => heldListing.promise);
+    const readFile = vi.fn(async () => source);
+    const client: VaultClient = {
+      createDirectory: vi.fn(async () => {}),
+      deleteEntry: vi.fn(async () => {}),
+      listEntries,
+      moveEntry: vi.fn(async () => {}),
+      readFile,
+      renameEntry: vi.fn(async () => {}),
+      rootPath: ROOT_A,
+      rootScopedIo: true,
+      statEntry: vi.fn(async () => metadata(SECOND, source)),
+      subscribeToChanges: () => () => {},
+      writeFile: vi.fn(async () => {}),
+    };
+    const store = createVaultStore(client);
+    const refresh = store.refresh();
+    const lastNote = store.restoreColdDocument(SECOND, ROOT_A);
+    try {
+      await setImmediate();
+      expect(listEntries).toHaveBeenCalledExactlyOnceWith(ROOT_A, "names-only");
+      expect(readFile).toHaveBeenCalledWith(SECOND, ROOT_A);
+      expect(await lastNote).toMatchObject({ entries: [], documents: [expect.objectContaining({ path: SECOND, rawSource: source })] });
+      expect(store.isFullyIndexed()).toBe(false);
+    } finally {
+      heldListing.resolve([metadata(SECOND, source, "names-only")]);
+      await Promise.allSettled([refresh, lastNote]);
+    }
+  });
+
+  it.each(["wrong-root", "traversal", "hidden", "not-file", "listing-first", "changed-root"] as const)(
+    "does not publish a stale or ineligible cold restoration (%s)", async (caseName) => {
+      const heldRead = Promise.withResolvers<string | null>();
+      const readStarted = Promise.withResolvers<void>();
+      const fixture = createFixture();
+      fixture.heldRead.resolve("# Old fixture");
+      await fixture.initialDone;
+      const { client } = fixture;
+      const statEntry = vi.fn(async (path: string) => caseName === "not-file"
+        ? { ...metadata(path, ""), kind: "directory" as const } : metadata(path, "Cold body"));
+      const readFile = vi.fn(async (_path: string, root?: string) => {
+        if (root !== ROOT_A) return "# New root";
+        readStarted.resolve();
+        return heldRead.promise;
+      });
+      const scoped = { ...client, statEntry, readFile,
+        listEntries: async (root?: string) => root === ROOT_A ? [] : [metadata(SECOND, "# New root")],
+      };
+      const store = createVaultStore(scoped);
+      const path = caseName === "traversal" ? "sub/../note.md"
+        : caseName === "hidden" ? ".obsidian/config.md" : SECOND;
+      const pending = store.restoreColdDocument(path, caseName === "wrong-root" ? ROOT_B : ROOT_A);
+      try {
+        if (caseName === "listing-first" || caseName === "changed-root") {
+          await readStarted.promise;
+          if (caseName === "changed-root") scoped.rootPath = ROOT_B;
+          await store.refresh();
+        }
+      } finally {
+        heldRead.resolve("# Cold body");
+      }
+      const final = await pending;
+      expect(final.documents.map((doc) => doc.rawSource)).not.toContain("# Cold body");
+      if (["wrong-root", "traversal", "hidden"].includes(caseName)) expect(statEntry).not.toHaveBeenCalled();
+      if (caseName === "not-file") expect(readFile).not.toHaveBeenCalled();
+      if (caseName === "changed-root") expect(final).toMatchObject({
+        rootPath: ROOT_B, documents: [expect.objectContaining({ rawSource: "# New root" })],
+      });
+    },
+  );
+
   it("can read and publish another listed note while the default body is still blocked", async () => {
     const fixture = createFixture();
     const { aReadStarted, coldTree, heldRead, initialDone, listEntries, readFile, store } = fixture;

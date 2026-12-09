@@ -16,8 +16,8 @@ import {
 import type { NotesEditorMode } from "@/features/notes/editor/editor-types";
 import type { NotesRightSidebarMode } from "@/features/notes/workspace/workspace-types";
 
-export function useNotesSidebarState(vaultRoot: string | null) {
-  const [workspace, setWorkspace] = useWorkspacePersistence(vaultRoot);
+export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = false) {
+  const [workspace, setWorkspace, getVerifiedRestoredPath, restorationReady] = useWorkspacePersistence(vaultRoot, waitingForRoot);
   const [isCommandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [learningQuery, setLearningQuery] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -166,5 +166,7 @@ export function useNotesSidebarState(vaultRoot: string | null) {
     setSearchQuery,
     setWorkspace,
     workspace,
+    getVerifiedRestoredPath,
+    restorationReady,
   };
 }

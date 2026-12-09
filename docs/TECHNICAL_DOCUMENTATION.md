@@ -91,8 +91,6 @@ english-shadowing-web/
 | `/video/[videoId]`     | `DesktopVideoDetailShell`            | 视频播放器详情页                     | 读取视频详情、source variant 播放、倍速、清晰度、元数据回写、影院模式                                                   |
 | `/courses`             | `CoursesShell`                       | 课程与计划面板                      | 使用 fixture 数据展示课程概览、周节奏、课程卡片                                                                 |
 | `/community`           | `CommunityShell`                     | 社区页面                         | 使用 fixture 数据展示话题、热榜、分类和帖子列表                                                                 |
-| `/audio`               | `DesktopCollectionShell`             | 跟读音频资源库                      | 使用 fixture card + 资源概览展示                                                                     |
-| `/documents`           | `DesktopCollectionShell`             | 文档与素材库                       | 复用课程卡片，展示 Markdown/文稿导入素材面板                                                                  |
 | `/wordbook`            | `DesktopWordbookShell`               | 重点词条页                        | 当前页面使用 fixture 词条；训练工作区内词本使用 localStorage                                                    |
 | `/settings`            | `SettingsShell`                      | 设置页                          | 使用 fixture 设置组展示基础设置界面                                                                       |
 

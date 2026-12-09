@@ -50,4 +50,20 @@ function createNextServerLaunchPlan({
   });
 }
 
-module.exports = { createNextServerLaunchPlan };
+async function launchRendererWithRetry(launch, budgets, onFailure, signal) {
+  if (!budgets.length) throw new TypeError("Renderer startup requires at least one attempt.");
+  for (const [index, timeoutMs] of budgets.entries()) {
+    signal?.throwIfAborted();
+    try {
+      const result = await launch(timeoutMs, signal);
+      signal?.throwIfAborted();
+      return result;
+    } catch (error) {
+      signal?.throwIfAborted();
+      onFailure(error, index + 1);
+      if (index === budgets.length - 1) throw error;
+    }
+  }
+}
+
+module.exports = { createNextServerLaunchPlan, launchRendererWithRetry };

@@ -1,7 +1,5 @@
 "use strict";
 
-const { JSDOM } = require("jsdom");
-
 function normalizeText(value) {
   return String(value ?? "")
     .replace(/\s+/g, " ")
@@ -55,6 +53,9 @@ function extractConversationFromDocument(config, document, url) {
 }
 
 function extractConversationFromHtml(config, html, url) {
+  // The desktop process builds scripts against the existing WebView DOM. Only
+  // callers parsing an offline HTML string need the separate Node DOM runtime.
+  const { JSDOM } = require("jsdom");
   const dom = new JSDOM(html, { url });
   return extractConversationFromDocument(config, dom.window.document, url);
 }

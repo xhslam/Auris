@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DeferredWebFonts } from "@/components/providers/deferred-web-fonts";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { ServiceProvider } from "@/lib/di/service-provider";
 import { GlobalErrorBoundary } from "@/components/error-boundary/global-error-boundary";
@@ -28,22 +29,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link
-          rel="preconnect"
-          href="https://fonts.gstatic.com"
-          crossOrigin="anonymous"
-        />
-        {/* App Router has no pages/_document.js, so this rule is a false positive here.
-            Loading fonts globally in the root layout is the intended App Router pattern. */}
-        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link
-          href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,300;0,400;0,500;0,600;1,400&family=Noto+Serif+SC:wght@300;400;500;600&family=Noto+Sans+SC:wght@300;400;500;600;700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
-      </head>
       <body>
+        <DeferredWebFonts />
         <GlobalErrorBoundary>
           <ServiceProvider>
             <QueryProvider>

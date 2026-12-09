@@ -3,6 +3,8 @@
 import { useDesktopChromeActivity } from "@/components/desktop/use-desktop-chrome-activity";
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +23,6 @@ import {
   type NotesCommandPaletteItem,
 } from "@/components/notes-v2/notes-command-palette";
 import { NotesWorkbenchCenter } from "@/components/notes-v2/notes-workbench-center";
-import { NotesEmbeddedBrowser } from "@/components/notes-v2/notes-embedded-browser";
 import { NotesWriteConflictDialog } from "@/components/notes-v2/notes-write-conflict-dialog";
 import { NotesMcpEditReviewDialog } from "@/components/notes-v2/notes-mcp-edit-review-dialog";
 import { useNotesCommandInfrastructure } from "@/components/notes-v2/use-notes-command-infrastructure";
@@ -92,6 +93,11 @@ import type { NiaApplyProposal, NiaContext } from "@/features/nia/nia-context";
 import { useNotesLocale } from "@/features/notes/i18n/notes-locale";
 import { NotesNiaPicker } from "@/components/notes-v2/notes-nia-picker";
 import { useNiaPickerStore } from "@/features/nia/nia-picker-store";
+
+// The embedded browser keeps its own runtime and styling out of a plain note open.
+const NotesEmbeddedBrowser = lazy(async () => ({
+  default: (await import("./notes-embedded-browser")).NotesEmbeddedBrowser,
+}));
 
 export type NotesWorkbenchProps = {
   activePath: string | null;
@@ -356,12 +362,23 @@ export function NotesWorkbench({
   );
   const [isTerminalSplitOpen, setIsTerminalSplitOpen] = useState(false);
   useEffect(() => {
-    if (!desktopTerminal) return;
-    // Prewarm code after Notes mounts, without listing/restoring or running
-    // any Shell. Opening a terminal need not download xterm on the click path.
-    const timer = setTimeout(() => { void loadNotesTerminalRuntime().catch(() => undefined); }, 250);
-    return () => clearTimeout(timer);
-  }, [desktopTerminal]);
+    // A slow Vault must not race optional terminal chunks for the first
+    // editor. An explicit open still loads xterm alongside session recovery.
+    if (!desktopTerminal || !editorBridgePath || editorBridgePath !== activePath) return;
+    let idleId: number | undefined;
+    const timer = window.setTimeout(() => {
+      const load = () => { void loadNotesTerminalRuntime().catch(() => undefined); };
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(load, { timeout: 1500 });
+      } else {
+        load();
+      }
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+    };
+  }, [activePath, desktopTerminal, editorBridgePath]);
   const [isBrowserPaneOpen, setIsBrowserPaneOpen] = useState(false);
   // Match VMark's deferred activation: once shown, keep xterm's screen intact
   // while the side pane is hidden. Raw ANSI replay cannot restore a TUI screen.
@@ -1011,11 +1028,20 @@ export function NotesWorkbench({
                 role="region"
                 style={{ width: `${resolvedBrowserPaneWidth}px` }}
               >
-                <NotesEmbeddedBrowser
-                  layoutVersion={browserLayoutVersion}
-                  onClose={() => setIsBrowserPaneOpen(false)}
-                  theme={readingTheme}
-                />
+                <Suspense
+                  fallback={
+                    <div>
+                      <p role="status">正在打开浏览器…</p>
+                      <button type="button" onClick={() => setIsBrowserPaneOpen(false)}>取消</button>
+                    </div>
+                  }
+                >
+                  <NotesEmbeddedBrowser
+                    layoutVersion={browserLayoutVersion}
+                    onClose={() => setIsBrowserPaneOpen(false)}
+                    theme={readingTheme}
+                  />
+                </Suspense>
               </aside>
             </>
           ) : null}

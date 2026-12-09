@@ -72,6 +72,34 @@ describe("useWorkspacePersistence", () => {
     });
   });
 
+  it("waits for an unknown desktop root without hydrating or writing the fallback workspace", async () => {
+    const activePath = "notes/current.md";
+    const load = vi.spyOn(recoveryStore, "loadNotesHotExitWorkspace").mockImplementation(async (vaultRoot) =>
+      vaultRoot ? {
+        capturedAt: "2026-12-09T00:00:00.000Z", schemaVersion: 2, vaultRoot,
+        workspace: { ...createWorkspaceState(), activePath, openTabs: [activePath] },
+      } : null);
+    const capture = vi.spyOn(recoveryStore, "captureNotesHotExitWorkspace").mockResolvedValue(true);
+    try {
+      const { result, rerender } = renderHook(
+        ({ root, waiting }) => useWorkspacePersistence(root, waiting),
+        { initialProps: { root: null as string | null, waiting: true } },
+      );
+      await act(async () => {});
+      expect(load).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      expect(result.current[2]()).toBeNull();
+
+      rerender({ root: "/chosen", waiting: false });
+      await waitFor(() => expect(result.current[2]()).toBe(activePath));
+      expect(load).toHaveBeenCalledExactlyOnceWith("/chosen");
+      expect(capture).not.toHaveBeenCalledWith(null, expect.anything());
+    } finally {
+      load.mockRestore();
+      capture.mockRestore();
+    }
+  });
+
   it("does not capture the previous vault workspace under a newly selected vault", async () => {
     const captureWorkspace = vi.fn(async () => true);
     const workspaceFor = (vaultRoot: string | null) => ({

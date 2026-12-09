@@ -305,7 +305,7 @@ describe("output review page", () => {
 
     // 3. 统计和日历共用侧栏
     await goTo(user, "复习统计");
-    expect(screen.getByRole("region", { name: "复盘热力图" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "复盘热力图" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复习日历" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "日历视图" })).not.toBeInTheDocument();
 
@@ -334,7 +334,7 @@ describe("output review page", () => {
 
     // Click heatmap tab
     await goTo(user, "复习统计");
-    expect(screen.getByRole("region", { name: "复盘热力图" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "复盘热力图" })).toBeInTheDocument();
 
     expect(screen.getByRole("heading", { name: "复习统计", level: 2 })).toBeInTheDocument();
     expect(screen.getByText("过去 365 天")).toBeInTheDocument();
@@ -416,7 +416,7 @@ describe("output review page", () => {
     render(<ReviewPageClient />);
 
     await user.click(screen.getByRole("button", { name: "笔记回顾" }));
-    expect(screen.getByRole("heading", { name: "笔记回顾工作台" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "笔记回顾工作台" })).toBeInTheDocument();
   });
 
   it("promotes a note review item into 1/2/4/7 spaced repetition under 笔记回顾 project", async () => {
@@ -444,7 +444,7 @@ describe("output review page", () => {
 
     render(<ReviewPageClient />);
     await user.click(screen.getByRole("button", { name: "笔记回顾" }));
-    expect(screen.getByText("线性代数总结")).toBeInTheDocument();
+    expect(await screen.findByText("线性代数总结")).toBeInTheDocument();
 
     // Click 纳入 1/2/4/7
     const promoteBtn = screen.getByRole("button", { name: "纳入 1/2/4/7" });
@@ -461,7 +461,7 @@ describe("output review page", () => {
     render(<ReviewPageClient />);
 
     await goTo(user, "复习统计");
-    expect(screen.getByRole("heading", { name: "还没有复盘记录" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "还没有复盘记录" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "去今日复习" })).toBeInTheDocument();
 
     // Clicking '去今日复习' takes user back to today view

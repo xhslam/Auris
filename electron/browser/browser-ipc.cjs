@@ -4,33 +4,7 @@ const contract = require("../shared/browser-contract.cjs");
 const { APPROVAL_DECISIONS } = require("./browser-approvals.cjs");
 const { deepFreeze } = require("./browser-registry.cjs");
 
-const BROWSER_COMMAND_CHANNEL = "auris-browser:command";
-const BROWSER_SNAPSHOT_CHANNEL = "auris-browser:snapshot";
-const BROWSER_CHROME_COMMANDS = Object.freeze([
-  "getSnapshot",
-  "createWindow",
-  "focusWindow",
-  "closeWindow",
-  "createTabInWindow",
-  "createTab",
-  "closeTab",
-  "activateTab",
-  "navigate",
-  "goBack",
-  "goForward",
-  "reload",
-  "stop",
-  "bookmark",
-  "removeBookmark",
-  "find",
-  "setZoom",
-  "resolveApproval",
-  "setChromeTheme",
-  "setSideInset",
-  "setViewport",
-  "subscribe",
-  "unsubscribe",
-]);
+const { BROWSER_COMMAND_CHANNEL, BROWSER_SNAPSHOT_CHANNEL, BROWSER_CHROME_COMMANDS } = require("../shared/browser-ipc-channels.cjs");
 const COMMAND_SET = new Set(BROWSER_CHROME_COMMANDS);
 const STATE_MUTATIONS = new Set([
   "activateTab",

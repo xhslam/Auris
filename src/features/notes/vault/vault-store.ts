@@ -23,6 +23,8 @@ import type {
   VaultSnapshotEnvelope,
 } from "@/features/notes/vault/vault-types";
 
+const UNLISTED_AT = new Date(0).toISOString();
+
 export type VaultStoreOptions = {
   generation?: number;
   rootId?: string;
@@ -113,7 +115,7 @@ export function createVaultStore(
     backlinks: {},
     documents: [],
     entries: [],
-    generatedAt: new Date(0).toISOString(),
+    generatedAt: UNLISTED_AT,
     generation,
     revision: 0,
     rootId,
@@ -124,6 +126,7 @@ export function createVaultStore(
   const entryPositions = new Map<string, number>();
   const documentPositions = new Map<string, number>();
   let fullyIndexed = false;
+  let coldRestoreRequest = 0;
   let deferredRead: {
     generation: number;
     path: string;
@@ -176,7 +179,7 @@ export function createVaultStore(
     rootId = client.rootPath ?? "vault";
     snapshot = {
       backlinks: {}, documents: [], entries: [],
-      generatedAt: new Date(0).toISOString(),
+      generatedAt: UNLISTED_AT,
       generation, revision, rootId, rootPath: client.rootPath,
     };
   }
@@ -340,7 +343,7 @@ export function createVaultStore(
   // notification, or stale root cannot be described by replacing these rows.
   async function refreshChangedEntries(paths: readonly string[]): Promise<VaultSnapshot | null> {
     const statEntry = client.statEntry;
-    if (!statEntry || snapshot.generatedAt === new Date(0).toISOString()) return null;
+    if (!statEntry || snapshot.generatedAt === UNLISTED_AT) return null;
     const expectedRoot = snapshot.rootPath;
     const changed = new Set(paths.map(normalizeVaultPath).filter((path) => !isHiddenVaultPath(path)));
     if (!changed.size) return snapshot;
@@ -426,7 +429,7 @@ export function createVaultStore(
     // and file actions only need its authoritative names/paths. Full metadata
     // is still used on later listings and for an explicit rebuild/export.
     const initialDesktopListing = client.rootScopedIo && expectedRoot !== null &&
-      snapshot.generatedAt === new Date(0).toISOString() && !options.loadAll;
+      snapshot.generatedAt === UNLISTED_AT && !options.loadAll;
     const namesOnly = initialDesktopListing && client.statEntry && !options.forceReload;
     const rawEntries = client.rootScopedIo && expectedRoot === null
       ? []
@@ -572,7 +575,7 @@ export function createVaultStore(
 
           try {
             syncRoot();
-            if (snapshot.generatedAt === new Date(0).toISOString()) {
+            if (snapshot.generatedAt === UNLISTED_AT) {
               const result = await performRefresh({ eagerPaths: [...req.paths] });
               req.deferreds.forEach((d) => d.resolve(result));
               continue;
@@ -651,6 +654,39 @@ export function createVaultStore(
     return run();
   }
 
+  // Restore only an exact, already-authorized path for the current root.
+  // This snapshot deliberately stays "unlisted": browsing and search cannot
+  // mistake the one document for an authoritative directory transaction.
+  async function restoreColdDocument(
+    path: string,
+    root: string,
+    matchesRecoveryDraft: (document: NoteDocument) => boolean = () => true,
+  ): Promise<VaultSnapshot> {
+    const stat = client.statEntry;
+    if (!client.rootScopedIo || !stat || root !== client.rootPath ||
+        normalizeVaultPath(path) !== path || path.split("/").some((part) => !part || part === "." || part === "..") ||
+        isHiddenVaultPath(path)) return snapshot;
+    syncRoot();
+    if (snapshot.generatedAt !== UNLISTED_AT) return snapshot;
+    const epoch = generation;
+    const request = ++coldRestoreRequest;
+    const canPublish = () => snapshot.generatedAt === UNLISTED_AT &&
+      coldRestoreRequest === request && generation === epoch &&
+      client.rootPath === root && snapshot.rootPath === root && pendingRefresh === null;
+    try {
+      const entry = await stat(path, root);
+      if (!canPublish() || !entry || entry.path !== path || !isEditableFile(entry)) return snapshot;
+      const loaded = await loadEntry(entry, root, false);
+      if (!canPublish() || !loaded.document || !matchesRecoveryDraft(loaded.document)) return snapshot;
+      storeLoadedEntry(loaded);
+      snapshot = { ...snapshot, documents: [loaded.document], revision: ++revision };
+    } catch {
+      // A missing/stale hot-exit hint is not a Vault failure. The normal
+      // listing and scoped open path remain the source of truth.
+    }
+    return snapshot;
+  }
+
   function refresh(options: VaultRefreshOptions = {}) {
     return scheduleRefresh(options);
   }
@@ -689,7 +725,7 @@ export function createVaultStore(
     }
 
     syncRoot();
-    if (snapshot.generatedAt === new Date(0).toISOString()) {
+    if (snapshot.generatedAt === UNLISTED_AT) {
       return scheduleRefresh({ eagerPaths: normalizedRequested });
     }
 
@@ -737,6 +773,7 @@ export function createVaultStore(
     loadDocuments,
     rebuildIndex: () => refresh({ forceReload: true, loadAll: true }),
     refresh,
+    restoreColdDocument,
     resetDebugStats,
     search,
     subscribeToExternalChanges: client.subscribeToChanges,

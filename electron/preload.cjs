@@ -21,7 +21,7 @@ const {
   WORKFLOW_COMMAND_CHANNEL,
   WORKFLOW_EVENT_CHANNEL,
   WORKFLOW_COMMANDS,
-} = require("./workflows/workflow-ipc.cjs");
+} = require("./shared/workflow-ipc-channels.cjs");
 const {
   BROWSER_STATUS_COMMAND_CHANNEL,
   BROWSER_STATUS_EVENT_CHANNEL,
@@ -30,7 +30,7 @@ const {
   BROWSER_CHROME_COMMANDS,
   BROWSER_COMMAND_CHANNEL,
   BROWSER_SNAPSHOT_CHANNEL,
-} = require("./browser/browser-ipc.cjs");
+} = require("./shared/browser-ipc-channels.cjs");
 const {
   NOTES_RECOVERY_COMMAND_CHANNEL,
 } = require("./notes/notes-recovery-ipc.cjs");
