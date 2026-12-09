@@ -113,3 +113,51 @@ test("only an exact saved Notes route with a configured Vault resumes on launch"
   }
   assert.equal(choose("/notes", false), "/");
 });
+
+test("booting the real main entry and building live AI scripts never load the offline HTML parser", () => {
+  // Run outside Vitest's jsdom environment in a fresh module cache. Stub only the
+  // Electron host and stop before native app readiness; nothing opens or touches a user's Vault.
+  const script = `
+    const assert = require("node:assert/strict"), path = require("node:path"), Module = require("node:module");
+    const vm = require("node:vm"), root = process.argv[1], profile = process.argv[2];
+    process.argv.length = 1;
+    const host = {
+      app: { isPackaged:true, getVersion:()=>"0.0.0-test", getPath:()=>profile, requestSingleInstanceLock:()=>true,
+        on(){}, whenReady(){hooked=true;return new Promise(()=>{});} },
+      protocol: {registerSchemesAsPrivileged(){}},
+    };
+    let offline = false, hooked = false, requests = 0;
+    const load = Module._load;
+    Module._load = function(id, ...args) {
+      if (id === "electron") return host;
+      if (id === "jsdom") { requests++; assert(offline, "offline jsdom imported on the desktop/AI live-script startup path"); }
+      return Reflect.apply(load,this,[id,...args]);
+    };
+    require(path.join(root,"electron/main.cjs"));
+    assert(hooked,"real desktop entry must register app readiness");
+    const api = require(path.join(root,"electron/ai-extractors/index.cjs"));
+    const url = "https://example.invalid/chat/fixture-123";
+    const expected = id => ({provider:id,title:"Study plan",content:"Some actual text",conversationId:"fixture-123",url});
+    for (const id of api.AI_EXTRACTOR_PROVIDER_IDS) {
+      const doc = {title:"unused",querySelector:s=>s.includes("h1")?{textContent:"Study plan"}:{textContent:"Some actual text"}};
+      const live = vm.runInNewContext(api.getExtractorScriptForProvider(id),{URL,window:{location:{href:url}},document:doc});
+      for (const [k,v] of Object.entries(expected(id))) assert.equal(live[k],v);
+    }
+    assert.equal(requests,0);
+    offline = true;
+    for (const id of api.AI_EXTRACTOR_PROVIDER_IDS) {
+      const data = api.extractConversationFromHtmlForProvider(id,"<title>Study plan</title><main><h1>Study plan</h1> Some actual text</main>",url);
+      assert.equal(data.provider,id); assert.equal(data.title,"Study plan"); assert.match(data.content,/Some actual text/);
+      assert.equal(data.conversationId,"fixture-123");
+    }
+    assert(requests>0,"the offline API must still use the genuine supported parser");
+  `;
+  const { spawnSync } = require("node:child_process");
+  const profile = fs.mkdtempSync(path.join(require("node:os").tmpdir(),"auris-isolated-main-entry-"));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(?:path|systemroot|windir)$/i.test(k)));
+    Object.assign(env,{HOME:profile,USERPROFILE:profile,TMPDIR:profile,TEMP:profile,TMP:profile});
+    const child = spawnSync(process.execPath,["-e",script,root,profile],{encoding:"utf8",cwd:root,env,timeout:30_000});
+    assert.equal(child.status,0,child.stderr||child.error?.message);
+  } finally { fs.rmSync(profile,{recursive:true,force:true}); }
+});
