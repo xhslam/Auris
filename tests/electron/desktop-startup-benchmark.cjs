@@ -13,7 +13,7 @@ const previousObserver = require("./desktop-startup-reference.cjs");
 
 const LABELS = ["v1.0.51", "v1.0.52", "candidate"];
 const TIMEOUT = 115_000; // Includes the previous release's 90s failure path.
-const MILESTONES = new Set(["app:ready", "app:startup-phases", "app:handlers-registered", "createMainWindow:start",
+const MILESTONES = new Set(["app:ready", "app:startup-phases", "app:post-window-phases", "app:handlers-registered", "createMainWindow:start",
   "startNextServer:start", "startNextServer:spawned", "startNextServer:ready", "createMainWindow:ready-to-show",
   "createMainWindow:loaded", "startNextServer:renderer-exit", "app:startup-error", "app:second-instance:recovery-failed"]);
 
@@ -32,10 +32,10 @@ function parseLog(log, start) {
       const url = m[3]?.match(/^http:\/\/127\.0\.0\.1:\d+(?=\/|$)/)?.[0];
       if (url) row.origin = url;
     }
-    if (m[2] === "app:startup-phases") {
+    if (m[2] === "app:startup-phases" || m[2] === "app:post-window-phases") {
       try {
         const phases = JSON.parse(m[3] ?? "{}");
-        row.phases = Object.fromEntries(["shellPathMs", "configMs", "desktopIslandMs", "repositoriesMs", "vaultWatchMs", "handlersMs"]
+        row.phases = Object.fromEntries(["shellPathMs", "configMs", "desktopIslandMs", "repositoriesMs", "vaultWatchMs", "handlersMs", "browserMs", "niaMs", "workflowAndMenuMs"]
           .filter(key => Number.isFinite(phases[key])).map(key => [key, phases[key]]));
       } catch { /* A truncated log line is optional evidence. */ }
     }
@@ -77,14 +77,13 @@ async function bounded(promise, ms, label) {
   })]); } finally { clearTimeout(timer); }
 }
 
-async function sample(exe, version, job, report, conflict) {
+async function sample(exe, version, job, report, fixture, conflict) {
   const { _electron } = require("playwright");
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "auris-launch-"));
+  const { root } = fixture;
   let app, profile, start, phase = "fixture";
   const row = { ...job, pass: false, conflict: Boolean(conflict) };
   report.rows.push(row);
   try {
-    const fixture = await seed(root, job.files);
     profile = fixture.userData;
     phase = "launch";
     start = Date.now();
@@ -144,8 +143,6 @@ async function sample(exe, version, job, report, conflict) {
         }
       });
     }
-    // Delete only our own mkdtemp directory, never a supplied profile/vault.
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
@@ -191,35 +188,50 @@ async function main() {
   }
   const report = { candidateSha: process.env.GITHUB_SHA || null, osRelease: os.release(), cpus: os.cpus().length,
     observerVersion: "renderer-frame/trusted-click-v1", previousObserver,
-    methodology: "Fresh process/profile/Vault; OS disk cache not flushed. Launch through Playwright; smoke isolation bypasses singleton lock, no override/externally started Next. Visible = native show (or marked upper bound); interactive = first renderer frame showing the library after a trusted click. Button appearance, hit-test readiness, trusted input and resulting frame use the renderer clock; controller observation times are separate. Older polling observations are historical, not inputs to this run’s gate.",
+    methodology: "Fresh process/profile/Vault; all synthetic disk fixtures built before timed launches, then cleaned together, OS disk cache not flushed. Launch through Playwright; smoke isolation bypasses singleton lock, no override/externally started Next. Visible = native show (or marked upper bound); interactive = first renderer frame showing the library after a trusted click. Button appearance, hit-test readiness, trusted input and resulting frame use the renderer clock; controller observation times are separate. Older polling observations are historical, not inputs to this run’s gate.",
     rows: [] };
   const save = () => fs.writeFile(path.join(out, "results.json"), JSON.stringify(report, null, 2) + "\n");
-  for (const job of plan()) {
-    await sample(...options[job.label], job, report);
-    await save();
-    const row = report.rows.at(-1);
-    console.log(job.label, "round", job.round, job.files, row.pass ? [row.visibleMs, row.interactiveMs] : row.error);
-  }
-  const conflict = { documentRequests: 0 };
-  const server = http.createServer((req, res) => {
-    if (req.headers["sec-fetch-dest"] === "document" || req.headers["sec-fetch-mode"] === "navigate") conflict.documentRequests++;
-    res.writeHead(200, { "Content-Type": "text/html" }).end("<title>Not Auris</title>");
-  });
+  const fixturePool = await fs.mkdtemp(path.join(os.tmpdir(), "auris-launch-"));
   try {
-    await new Promise((resolve, reject) => server.once("error", reject).listen(3000, "127.0.0.1", resolve));
-    await sample(...options.candidate, { label: "candidate", files: 10, round: 0 }, report, conflict);
-  } finally {
-    server.closeAllConnections();
-    if (server.listening) await new Promise(resolve => server.close(resolve));
-    Object.assign(report, summarize(report.rows)); await save();
-    console.table(report.summary);
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      const md = ["### Packaged Windows startup", report.methodology, "", "| Vault | Build | Passed | Median visible (ms) | Median interactive (ms) |",
-        "|---:|---|---:|---:|---:|", ...report.summary.map(r => `| ${r.files} | ${r.label} | ${r.passed}/3 | ${r.visibleMs ?? "n/a"} | ${r.interactiveMs ?? "n/a"} |`),
-        "", `Occupied localhost:3000: ${report.rows.some(r => r.conflict && r.pass) ? "passed" : "failed/incomplete"}.`,
-        ...report.problems.map(p => "- " + p)];
-      await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, md.join("\n") + "\n");
+    const jobs = [...plan(), { label: "candidate", files: 10, round: 0 }];
+    const prepared = [];
+    for (const [index, job] of jobs.entries()) {
+      const root = path.join(fixturePool, String(index));
+      prepared.push({ job, fixture: { root, ...await seed(root, job.files) } });
     }
+    // Avoid timing Windows background writes/scans immediately after seeding.
+    await sleep(2000);
+    const portTest = prepared.pop();
+    for (const { job, fixture } of prepared) {
+      await sample(...options[job.label], job, report, fixture);
+      await save();
+      const row = report.rows.at(-1);
+      console.log(job.label, "round", job.round, job.files, row.pass ? [row.visibleMs, row.interactiveMs] : row.error);
+    }
+    const conflict = { documentRequests: 0 };
+    const server = http.createServer((req, res) => {
+      if (req.headers["sec-fetch-dest"] === "document" || req.headers["sec-fetch-mode"] === "navigate") conflict.documentRequests++;
+      res.writeHead(200, { "Content-Type": "text/html" }).end("<title>Not Auris</title>");
+    });
+    try {
+      await new Promise((resolve, reject) => server.once("error", reject).listen(3000, "127.0.0.1", resolve));
+      await sample(...options.candidate, portTest.job, report, portTest.fixture, conflict);
+    } finally {
+      server.closeAllConnections();
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+      Object.assign(report, summarize(report.rows)); await save();
+      console.table(report.summary);
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        const md = ["### Packaged Windows startup", report.methodology, "", "| Vault | Build | Passed | Median visible (ms) | Median interactive (ms) |",
+          "|---:|---|---:|---:|---:|", ...report.summary.map(r => `| ${r.files} | ${r.label} | ${r.passed}/3 | ${r.visibleMs ?? "n/a"} | ${r.interactiveMs ?? "n/a"} |`),
+          "", `Occupied localhost:3000: ${report.rows.some(r => r.conflict && r.pass) ? "passed" : "failed/incomplete"}.`,
+          ...report.problems.map(p => "- " + p)];
+        await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, md.join("\n") + "\n");
+      }
+    }
+  } finally {
+    // Delete only our own mkdtemp pool, never a supplied profile or Vault.
+    await fs.rm(fixturePool, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   if (report.problems.length) throw new Error(report.problems.join("; "));
 }

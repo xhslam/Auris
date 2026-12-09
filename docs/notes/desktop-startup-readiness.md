@@ -54,3 +54,14 @@ ReviewPrioritySection and the isolated DesktopCollectionShell /
 DesktopShowcaseCard component pair. Shared types, styles and any file with
 ambiguous consumers remain in place. This reduces source maintenance, not
 work on the measured active startup path.
+
+In the first run with frame-level timing (48200514281), genuine overlapping
+starts and both notes smoke tests passed; the 10k fixture nevertheless took
+3.894 s to the first successful action versus 2.856 s for 1.0.52 on the same
+runner. The candidate's pre-window synchronous repository initialization took
+234/489/510 ms across its 10k trials, while opening the Vault watcher took 2 ms.
+Avoid opening the AI, history and video repositories on Review startup; their
+existing getters still initialize them on first access. Runtime window-state
+storage remains on the startup path. Fixtures are now fully generated before
+the timed series to avoid per-run bulk create/delete activity near startup.
+This is a hypothesis-driven change; compare only within each new Windows run.

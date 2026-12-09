@@ -23,9 +23,7 @@ const {
 } = require("electron");
 const { createApplicationMenuTemplate } = require("./menu-template.cjs");
 const { recoverSecondInstance } = require("./second-instance-recovery.cjs");
-const { createAiLibraryRepository } = require("./ai-library-db.cjs");
 const { getExtractorScriptForProvider } = require("./ai-extractors/index.cjs");
-const { createLocalHistoryRepository } = require("./local-history-db.cjs");
 const {
   createDefaultRuntimeState,
   createRuntimeStateRepository,
@@ -73,7 +71,6 @@ const {
   parseVaultMediaUrl,
   parseVideoVariantPlaybackUrl,
 } = require("./video-media-protocol.cjs");
-const { createVideoLibraryRepository } = require("./video-library-db.cjs");
 const { createVoiceEngineRuntime } = require("./voice-engine-runtime.cjs");
 const {
   findOpenPort,
@@ -1431,6 +1428,7 @@ function getAiLibraryRepository() {
   }
 
   try {
+    const { createAiLibraryRepository } = require("./ai-library-db.cjs");
     aiLibraryRepository = createAiLibraryRepository(getAiLibraryDbPath());
   } catch (error) {
     writeStartupLog(`aiLibraryRepository:error ${error?.stack ?? error}`);
@@ -1446,6 +1444,7 @@ function getLocalHistoryRepository() {
   }
 
   try {
+    const { createLocalHistoryRepository } = require("./local-history-db.cjs");
     localHistoryRepository = createLocalHistoryRepository({
       databasePath: getLocalHistoryDbPath(),
       trainingAudioDirectory: getTrainingAudioDirectory(),
@@ -2675,6 +2674,7 @@ function getVideoLibraryRepository() {
   try {
     const libraryDataPath = getVideoLibraryDataPath(configuredPath);
 
+    const { createVideoLibraryRepository } = require("./video-library-db.cjs");
     videoLibraryRepository = createVideoLibraryRepository({
       databasePath: getVideoLibraryDbPath(libraryDataPath),
       libraryDataPath,
@@ -5279,10 +5279,9 @@ app.whenReady().then(async () => {
   });
   desktopIslandService.start();
   stampPhase("desktopIslandMs");
-  getAiLibraryRepository();
+  // Window bounds need runtime state. AI, training history and video
+  // repositories are opened by their existing getters on first actual use.
   getRuntimeStateRepository();
-  getLocalHistoryRepository();
-  getVideoLibraryRepository();
   stampPhase("repositoriesMs");
   await refreshVaultWatcher();
   stampPhase("vaultWatchMs");
@@ -5302,13 +5301,21 @@ app.whenReady().then(async () => {
   desktopHandlersReady.resolve();
   await ensureMainWindow();
   desktopStartupFinished = true;
+  phaseStart = performance.now();
   initializeBrowserSubsystem(nextServerUrl);
   await browserWindowManager?.attachEmbeddedHost?.({ hostWindow: mainWindow });
+  stampPhase("browserMs");
   initializeNiaSubsystem();
   await initializeNiaCompanionSubsystem();
+  stampPhase("niaMs");
   initializeWorkflowSubsystem();
   initializeBrowserStatusSubsystem();
   installApplicationMenu();
+  stampPhase("workflowAndMenuMs");
+  writeStartupLog(`app:post-window-phases ${JSON.stringify({
+    browserMs: startupPhases.browserMs, niaMs: startupPhases.niaMs,
+    workflowAndMenuMs: startupPhases.workflowAndMenuMs,
+  })}`);
 
   app.on("activate", async () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
