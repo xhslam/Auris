@@ -17,7 +17,7 @@ export function useWorkspacePersistence(vaultRoot: string | null = null, waiting
   const [workspace, setWorkspaceState] = useState<NotesWorkspaceState>(() =>
     createWorkspaceState(),
   );
-  const [scopedRestoration, setScopedRestoration] = useState<{ root: string; path: string } | null>(null);
+  const [restoration, setRestoration] = useState<{ key: string; path: string | null } | null>(null);
   const vaultKey = waitingForRoot ? "\0discovering" : vaultRoot ?? "\0unconfigured";
   const mountedRef = useRef(false);
   const sessionRef = useRef({ vaultKey, hydrated: false, workspace,
@@ -56,9 +56,10 @@ export function useWorkspacePersistence(vaultRoot: string | null = null, waiting
         typeof update === "function" ? update(current) : update, loaded);
       sessionRef.current = { vaultKey, hydrated: true, workspace: next, pending: [] };
       setWorkspaceState(next);
-      setScopedRestoration(verifiedRoot && vaultRoot && next.activePath && next.activePath === loaded.activePath
-        ? { root: vaultRoot, path: next.activePath }
-        : null);
+      setRestoration({
+        key: vaultKey,
+        path: verifiedRoot && vaultRoot && next.activePath === loaded.activePath ? next.activePath : null,
+      });
       void captureNotesHotExitWorkspace(vaultRoot, next).catch(() => undefined);
       try { saveWorkspaceState(window.localStorage, next); } catch { /* durable store remains available */ }
     };
@@ -80,9 +81,9 @@ export function useWorkspacePersistence(vaultRoot: string | null = null, waiting
   const getVerifiedRestoredPath = useCallback(() => {
     const session = sessionRef.current;
     if (session.vaultKey !== vaultKey || !session.hydrated ||
-        scopedRestoration?.root !== vaultRoot ||
-        scopedRestoration.path !== session.workspace.activePath) return null;
-    return scopedRestoration.path;
-  }, [scopedRestoration, vaultKey, vaultRoot]);
-  return [workspace, setWorkspace, getVerifiedRestoredPath] as const;
+        restoration?.key !== vaultKey ||
+        restoration.path !== session.workspace.activePath) return null;
+    return restoration.path;
+  }, [restoration, vaultKey]);
+  return [workspace, setWorkspace, getVerifiedRestoredPath, restoration?.key === vaultKey] as const;
 }

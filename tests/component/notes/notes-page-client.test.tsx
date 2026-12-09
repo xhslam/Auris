@@ -340,6 +340,40 @@ describe("NotesPageClient", () => {
     expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Early edit.");
   });
 
+  it("starts the exact restored body's read before crawling, but never stalls the tree for a stuck read", async () => {
+    const root = "C:/vault";
+    const path = "notes/zzz-last.md";
+    const source = "# Zzz Last\n\nSaved body.\n";
+    const desktopBridge = createDesktopBridgeWithDelayedRefresh([
+      ["notes/aaa.md", "# Other note\n"],
+      [path, source],
+    ]);
+    desktopBridge.vault.statFile = vi.fn(async (relativePath) => ({
+      relativePath, absolutePath: root + "/" + relativePath,
+      fileName: relativePath.split("/").at(-1)!, mtime: "2026-12-09T00:00:00.000Z", size: source.length,
+    }));
+    await captureNotesHotExitWorkspace(root, { ...createWorkspaceState(), activePath: path, openTabs: [path] });
+    const held = Promise.withResolvers<string>();
+    vi.mocked(desktopBridge.vault.readFile).mockImplementationOnce(() => held.promise);
+    getDesktopBridgeMock.mockReturnValue(desktopBridge);
+    render(<NotesPageClient />);
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(desktopBridge.vault.readFile).toHaveBeenCalledExactlyOnceWith(path, root);
+      expect(desktopBridge.vault.listFiles).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+      expect(desktopBridge.vault.listFiles).toHaveBeenCalledExactlyOnceWith(root, "names-only");
+      expect(screen.getByRole("tree")).toBeVisible();
+    } finally {
+      await act(async () => {
+        held.resolve(source);
+        await vi.runAllTimersAsync();
+      });
+    }
+  });
+
   it("exports the active note to HTML and PDF after the lazy renderer loads", async () => {
     const desktopBridge = createDesktopBridgeWithDelayedRefresh();
     const exportText = vi.fn(async () => ({ path: "C:/Downloads/rhythm-drill.html" }));

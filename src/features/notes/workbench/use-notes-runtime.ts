@@ -69,7 +69,19 @@ function createDirectoryInfo(
   };
 }
 
-export function useNotesRuntime() {
+// Leave the cold root's first direct body lookup a short head start over the
+// recursive names walk. Never wait indefinitely for workspace storage or a
+// slow/missing note, and don't delay an explicit URL target's authoritative list.
+const INITIAL_LIST_HEAD_START_MS = 240;
+type StartupListing = {
+  generation: number;
+  root: string;
+  ready: Promise<void>;
+  settled: boolean;
+  release: () => void;
+};
+
+export function useNotesRuntime(prioritizeLastNote = true) {
   const runtime = useMemo(() => detectRuntime(), []);
   const desktopBridge = useMemo(() => getDesktopBridge(), []);
   const desktopVaultService = useMemo(
@@ -110,11 +122,18 @@ export function useNotesRuntime() {
   const activeRequestIdRef = useRef<number>(0);
   const foregroundRequestIdRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(true);
+  const startupListingRef = useRef<StartupListing | null>(null);
+
+  const releaseStartupListing = useCallback((root: string) => {
+    const gate = startupListingRef.current;
+    if (gate?.root === root && gate.generation === currentGenerationRef.current) gate.release();
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      startupListingRef.current?.release();
     };
   }, []);
 
@@ -158,7 +177,26 @@ export function useNotesRuntime() {
         // workspace while the tree loads. Never relabel an existing tree
         // this way on a root switch.
         if (info && beforeRoot === null && committedRevisionRef.current === 0) {
+          if (prioritizeLastNote && targetRoot && client.rootScopedIo && client.statEntry &&
+              !startupListingRef.current) {
+            const pending = Promise.withResolvers<void>();
+            const release = () => {
+              if (gate.settled) return;
+              gate.settled = true;
+              window.clearTimeout(timeout);
+              pending.resolve();
+            };
+            const gate: StartupListing = { generation: targetGeneration, root: targetRoot, ready: pending.promise, settled: false, release };
+            const timeout = window.setTimeout(release, INITIAL_LIST_HEAD_START_MS);
+            startupListingRef.current = gate;
+          }
           setDirectoryInfo(info);
+        }
+        const gate = startupListingRef.current;
+        if (gate && !gate.settled && gate.root === targetRoot && gate.generation === targetGeneration) {
+          await gate.ready;
+          if (!isMountedRef.current || client.rootPath !== targetRoot ||
+              currentGenerationRef.current !== targetGeneration) return null;
         }
         const commitSnapshot = (nextSnapshot: VaultSnapshot) => {
           if (
@@ -217,7 +255,7 @@ export function useNotesRuntime() {
         }
       }
     },
-    [client, vaultStore],
+    [client, prioritizeLastNote, vaultStore],
   );
 
   const ensureDocuments = useCallback(
@@ -231,6 +269,12 @@ export function useNotesRuntime() {
       const targetRootId = currentRootIdRef.current;
 
       try {
+        const gate = startupListingRef.current;
+        if (gate && !gate.settled && gate.root === targetRoot && gate.generation === targetGeneration) {
+          await gate.ready;
+          if (!isMountedRef.current || client.rootPath !== targetRoot ||
+              currentGenerationRef.current !== targetGeneration) return null;
+        }
         const nextSnapshot = await vaultStore.loadDocuments(paths);
 
         if (
@@ -486,6 +530,7 @@ export function useNotesRuntime() {
     refreshDesktopCommands,
     refreshSnapshot,
     restoreStartupDocument,
+    releaseStartupListing,
     runtime,
     sentences,
     setDirectoryInfo,

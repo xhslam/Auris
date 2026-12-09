@@ -120,3 +120,11 @@ disk scanning. Follow-up diagnostics use additional launches so the timed
 gate is not distorted by logging or interception. Notes loads the optional
 export and split-preview renderers only after those actions are requested;
 the edit path still uses the same document persistence.
+
+The directory crawl can still compete with that foreground read on a busy
+or cloud-backed disk. On an initial desktop Vault connection, give the
+verified last note up to 240 ms to begin and finish its scoped read before
+starting the names walk. Missing workspace or draft recovery releases the
+walk promptly; a stalled body never blocks it beyond the bounded turn.
+Explicit URL targets still start listing immediately to resolve the target,
+and ordinary refreshes and root changes do not restart this boot delay.

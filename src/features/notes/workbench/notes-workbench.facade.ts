@@ -76,13 +76,14 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     refreshDesktopCommands,
     refreshSnapshot,
     restoreStartupDocument,
+    releaseStartupListing,
     sentences,
     setDirectoryInfo,
     setErrorMessage,
     snapshot,
     vaultStore,
     words,
-  } = useNotesRuntime();
+  } = useNotesRuntime(!options?.resumeNoteId);
   const {
     editorActiveLine,
     editorMode,
@@ -102,6 +103,7 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     learningQuery,
     searchQuery,
     getVerifiedRestoredPath,
+    restorationReady,
     setCommandPaletteOpen,
     setEditorActiveLine,
     setLearningQuery,
@@ -145,10 +147,15 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   });
 
   useEffect(() => {
+    const root = directoryInfo?.vaultPath;
+    if (!root || !restorationReady) return;
     const restoredPath = getVerifiedRestoredPath();
-    if (options?.resumeNoteId || !restoredPath || !directoryInfo?.vaultPath) return;
-    void restoreStartupDocument(restoredPath, directoryInfo.vaultPath);
-  }, [directoryInfo?.vaultPath, getVerifiedRestoredPath, options?.resumeNoteId, restoreStartupDocument]);
+    if (options?.resumeNoteId || !restoredPath) {
+      releaseStartupListing(root);
+      return;
+    }
+    void restoreStartupDocument(restoredPath, root).finally(() => releaseStartupListing(root));
+  }, [directoryInfo?.vaultPath, getVerifiedRestoredPath, options?.resumeNoteId, releaseStartupListing, restorationReady, restoreStartupDocument]);
 
   const handleOpenPath = useCallback((path: string) => {
     cancelPendingResume();
