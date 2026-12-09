@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Toaster, toast } from "sonner";
+import { useSearchParams } from "next/navigation";
 import { DesktopAppFrame } from "@/components/desktop/desktop-app-frame";
 import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import {
@@ -52,6 +53,11 @@ function getExternalMarkdownConflictHash(error: unknown) {
 const subscribeHydration = () => () => {};
 const clientReady = () => true;
 const serverReady = () => false;
+
+export function NotesRouteClient() {
+  const search = useSearchParams();
+  return <NotesPageClient resumeNoteId={search?.get("resumeNoteId") ?? null} />;
+}
 
 export function NotesPageClient(props: NotesPageClientProps) {
   // Notes reads the native vault and Nia bridges during its first render.

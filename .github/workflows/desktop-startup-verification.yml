@@ -37,6 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run build
+          node -e 'if (!require("./.next/prerender-manifest.json").routes["/notes"]) throw new Error("Notes startup route must be pre-rendered.")'
           npm run desktop:assemble:win
           npx --no-install electron-builder --win --x64 --dir --config.npmRebuild=false --publish never
       - name: Download published baselines and verify SHA-256

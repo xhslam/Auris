@@ -13,12 +13,12 @@ import {
 } from "@/features/notes/persistence/notes-recovery-store";
 import type { NotesWorkspaceState } from "@/features/notes/workspace/workspace-types";
 
-export function useWorkspacePersistence(vaultRoot: string | null = null) {
+export function useWorkspacePersistence(vaultRoot: string | null = null, waitingForRoot = false) {
   const [workspace, setWorkspaceState] = useState<NotesWorkspaceState>(() =>
     createWorkspaceState(),
   );
   const [scopedRestoration, setScopedRestoration] = useState<{ root: string; path: string } | null>(null);
-  const vaultKey = vaultRoot ?? "\0unconfigured";
+  const vaultKey = waitingForRoot ? "\0discovering" : vaultRoot ?? "\0unconfigured";
   const mountedRef = useRef(false);
   const sessionRef = useRef({ vaultKey, hydrated: false, workspace,
     pending: [] as SetStateAction<NotesWorkspaceState>[] });
@@ -41,7 +41,7 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
   }, [vaultKey, vaultRoot]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    if (typeof window === "undefined" || waitingForRoot) {
       return;
     }
 
@@ -75,7 +75,7 @@ export function useWorkspacePersistence(vaultRoot: string | null = null) {
     return () => {
       cancelled = true;
     };
-  }, [vaultKey, vaultRoot]);
+  }, [vaultKey, vaultRoot, waitingForRoot]);
 
   const getVerifiedRestoredPath = useCallback(() => {
     const session = sessionRef.current;

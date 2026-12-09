@@ -108,7 +108,10 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     setSearchQuery,
     setWorkspace,
     workspace,
-  } = useNotesSidebarState(client.rootPath);
+  } = useNotesSidebarState(
+    client.rootPath,
+    !!client.rootScopedIo && directoryInfo.connectionStatus === "unknown",
+  );
   const {
     activeDocument,
     backlinks,
