@@ -124,7 +124,7 @@ async function footerMetrics(page) {
     return {
       viewportWidth: document.documentElement.clientWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
-      sidebarExpanded: document.querySelector(".desktop-app-sidebar")?.dataset.expanded,
+      explorerExpanded: !!document.querySelector(".notes-explorer"),
       footer: box(footer), left: box(left), right: box(right),
       canvas: box(document.querySelector(".notes-v2__minimal-canvas")),
       editorPane: box(document.querySelector(".notes-v2__editor-pane")),
@@ -250,13 +250,14 @@ async function verifyFooterBoundary(app, page, evidence, diagnostic = false) {
     await app.evaluate(({ BrowserWindow }, nextWidth) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes("/notes")).setSize(nextWidth, 900), width);
     await page.waitForFunction(nextWidth => document.documentElement.clientWidth === nextWidth, width);
     for (const expanded of [false, true]) {
-      const currentExpanded = await page.locator(".desktop-app-sidebar").getAttribute("data-expanded");
-      if (currentExpanded !== String(expanded)) await page.getByRole("button", { name: expanded ? "展开侧栏" : "收起侧栏", exact: true }).click();
-      await page.waitForFunction(value => document.querySelector(".desktop-app-sidebar")?.dataset.expanded === String(value), expanded);
-      await page.waitForFunction(value => {
-        const width = document.querySelector(".desktop-app-sidebar")?.getBoundingClientRect().width;
-        return value ? width >= 239 : width <= 31;
-      }, expanded);
+      const explorer = page.locator(".notes-explorer");
+      if (await explorer.isVisible() !== expanded) {
+        const toggle = expanded
+          ? page.getByRole("button", { name: "展开文件栏", exact: true })
+          : explorer.getByRole("button", { name: "收起文件栏", exact: true });
+        await toggle.click();
+      }
+      await explorer.waitFor({ state: expanded ? "visible" : "hidden" });
       await wakeFooter(page);
       const metrics = await footerMetrics(page);
       evidence.footerCases.push({ requestedWidth: width, belowNativeMinimum: width < evidence.originalMinimumSize[0], expanded, pane: "terminal", ...metrics });
@@ -624,7 +625,22 @@ async function main() {
     }
     throw error;
   } finally {
-    if (app) await app.close();
+    if (app) {
+      // A packaged app can keep its terminal utility alive during Playwright
+      // teardown. Bound cleanup so CI preserves the actual smoke outcome.
+      const child = app.process();
+      let timer;
+      try {
+        await Promise.race([
+          app.close(),
+          new Promise(resolve => {
+            timer = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 8_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (!keep) fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
 }
