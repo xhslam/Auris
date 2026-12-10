@@ -430,6 +430,12 @@ async function main() {
       const style = getComputedStyle(element);
       return { fontSize: style.fontSize, fontFamily: style.fontFamily, lineHeight: style.lineHeight };
     });
+    // This suite asserts xterm DOM rows, not GPU pixels. Reuse the same
+    // supported renderer setting as the real Windows PTY smoke test.
+    await page.evaluate(() => {
+      localStorage.setItem("auris.notes.terminal.webgl", "false");
+      window.dispatchEvent(new Event("auris:notes-terminal-settings"));
+    });
     await toggleTerminal(page);
     await page.locator(".xterm-helper-textarea").first().waitFor({ state: "visible", timeout: 30_000 });
     await page.waitForFunction(async () => (await window.shadowingDesktop.terminal.list()).some(session => session.backend), null, { timeout: 30_000 });
