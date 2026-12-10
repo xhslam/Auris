@@ -11,6 +11,7 @@
  */
 
 .desktop-app-frame .notes-v2--minimal {
+  --notes-document-gutter: clamp(20px, 3vw, 60px);
   --notes-document-font: var(--notes-editor-font-latin, -apple-system),
     var(--notes-editor-font-cjk, "PingFang SC"), sans-serif;
   --notes-document-line-height: calc(
@@ -22,7 +23,7 @@
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__editor-pane {
-  padding: 24px clamp(20px, 3vw, 60px) 48px;
+  padding: 24px var(--notes-document-gutter) 48px;
 }
 
 /* Let the image carry the visual weight; zoom and the file name stay in chrome. */

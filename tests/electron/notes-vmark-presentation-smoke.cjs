@@ -125,6 +125,8 @@ async function footerMetrics(page) {
       documentScrollWidth: document.documentElement.scrollWidth,
       sidebarExpanded: document.querySelector(".desktop-app-sidebar")?.dataset.expanded,
       footer: box(footer), left: box(left), right: box(right),
+      canvas: box(document.querySelector(".notes-v2__minimal-canvas")),
+      editorPane: box(document.querySelector(".notes-v2__editor-pane")),
       clusterOffsets: [left, right].map(element => ({ left: getComputedStyle(element).left, right: getComputedStyle(element).right, position: getComputedStyle(element).position })),
       title: { text: title.textContent, clientWidth: title.clientWidth, scrollWidth: title.scrollWidth, textOverflow: getComputedStyle(title).textOverflow, whiteSpace: getComputedStyle(title).whiteSpace },
       actionCount: right.querySelectorAll(".notes-v2__corner-icon").length,
@@ -151,8 +153,9 @@ function assertFooter(metrics, context) {
   assert.equal(metrics.actionCount, 7, `${context}: all seven footer actions must remain available`);
   assert(metrics.saveStateVisible, `${context}: save state must remain visible`);
   assert(metrics.reviewVisible, `${context}: learning dependency review must remain visible`);
-  assert(parseFloat(metrics.editorPaddingBottom) >= 80, `${context}: editor must reserve space for a two-row footer`);
-  assert(metrics.footer.height <= parseFloat(metrics.editorPaddingBottom), `${context}: footer must remain within the editor's reserved space`);
+  assert(metrics.editorPane.bottom <= metrics.footer.y + 1, `${context}: the editor must end before the footer in normal flow`);
+  assert(metrics.footer.x >= metrics.canvas.x - 1 && metrics.footer.right <= metrics.canvas.right + 1, `${context}: footer must follow the actual writing column`);
+  assert(Math.abs(metrics.footer.bottom - metrics.canvas.bottom) <= 1, `${context}: footer must share the writing column's bottom edge`);
   assert(metrics.detailsHidden, `${context}: split panes should hide optional metadata`);
   assert.equal(metrics.title.textOverflow, "ellipsis", `${context}: long title must use ellipsis`);
   assert(metrics.title.clientWidth > 0 && metrics.title.scrollWidth > metrics.title.clientWidth, `${context}: long title must actually be constrained`);

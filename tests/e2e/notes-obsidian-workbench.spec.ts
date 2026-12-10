@@ -33,7 +33,6 @@ test("keeps both notes bottom toolbars close to the viewport edge", async ({ pag
       const rect = element.getBoundingClientRect();
 
       return {
-        bottom: Number.parseFloat(window.getComputedStyle(element).bottom),
         height: rect.height,
         viewportGap: window.innerHeight - rect.bottom,
       };
@@ -76,8 +75,6 @@ test("keeps both notes bottom toolbars close to the viewport edge", async ({ pag
   });
 
   expect(offsets.afterContent).toBe("none");
-  expect(offsets.left.bottom).toBe(0);
-  expect(offsets.right.bottom).toBe(0);
   expect(offsets.left.height).toBe(40);
   expect(offsets.right.height).toBe(40);
   expect(offsets.left.viewportGap).toBe(0);

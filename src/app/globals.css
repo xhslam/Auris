@@ -18372,9 +18372,6 @@ body:has(.notes-v2--minimal)::-webkit-scrollbar,
 .desktop-app-frame .notes-v2--explorer .notes-explorer__footer { display: flex; align-items: center; flex: 0 0 40px; gap: 4px; border-top: 1px solid var(--notes-line); padding: 4px 8px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__footer .notes-explorer__vault { flex: 1; min-width: 0; padding: 4px; gap: 8px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__vault > svg { flex-shrink: 0; color: var(--notes-muted); }
-/* The existing navigation belongs to the editor, not over the vault switcher. */
-.desktop-app-shell[data-desktop-runtime] .desktop-app-frame .notes-v2--explorer .notes-v2__corner-cluster--left { left: 12px !important; max-width: calc(100% - 24px); }
-.desktop-app-shell[data-desktop-runtime] .desktop-app-frame .notes-v2--explorer[data-explorer-open="true"] .notes-v2__corner-cluster--left { left: calc(var(--notes-explorer-width) + 12px) !important; max-width: calc(100% - var(--notes-explorer-width) - 24px); }
 .desktop-app-frame .notes-v2--explorer .notes-v2__active-note-pill { overflow: hidden; }
 .desktop-app-frame .notes-v2--explorer .notes-v2__active-note-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notes-v2--explorer .notes-v2__editor-navigation { display: flex; align-items: center; gap: 8px; }
