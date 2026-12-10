@@ -151,7 +151,12 @@ function assertFooter(metrics, context) {
   const overlapHeight = Math.min(metrics.left.bottom, metrics.right.bottom) - Math.max(metrics.left.y, metrics.right.y);
   assert(overlapWidth <= 1 || overlapHeight <= 1, `${context}: left and right footer clusters must not overlap`);
   assert(metrics.clusterOffsets.every(offset => ["0px", "auto"].includes(offset.left) && ["0px", "auto"].includes(offset.right)), `${context}: relative clusters must not retain legacy absolute offsets`);
-  assert.equal(metrics.actionCount, 7, `${context}: all seven footer actions must remain available`);
+  // The review action is a button styled as a status, not a corner icon.
+  // The six right-side icons are the same on main and this candidate.
+  assert.equal(metrics.actionCount, 6, `${context}: all six right-hand footer icons must remain available`);
+  for (const name of ["打开关系图", "打开终端面板", "Markdown 与微信公众号预览分屏", "打开笔记检索面板", "More note actions"]) {
+    assert(metrics.buttons.some(button => button.name === name), `${context}: missing footer action ${name}`);
+  }
   assert(metrics.saveStateVisible, `${context}: save state must remain visible`);
   assert(metrics.reviewVisible, `${context}: learning dependency review must remain visible`);
   assert(metrics.editorPane.bottom <= metrics.footer.y + 1, `${context}: the editor must end before the footer in normal flow`);
