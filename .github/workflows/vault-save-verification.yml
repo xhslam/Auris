@@ -1,7 +1,7 @@
 name: Vault save verification
 on:
   push:
-    branches: [fix/vault-cold-loading, perf/vault-cold-interactivity, fix/windows-startup-readiness]
+    branches: [fix/vault-cold-loading, perf/vault-cold-interactivity, fix/windows-startup-readiness, design/notes-quiet-workbench]
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -50,6 +50,17 @@ jobs:
         run: npm run build
       - name: Real Electron Vault open, save and watcher
         run: node tests/electron/notes-vault-save-smoke.cjs
+      - name: Real macOS Notes footer and terminal
+        if: runner.os == 'macOS' && github.ref_name == 'design/notes-quiet-workbench'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node -p process.arch)" = arm64
+          npm run desktop:island:build
+          npm run desktop:assemble
+          CSC_IDENTITY_AUTO_DISCOVERY=false npx --no-install electron-builder --mac --arm64 --dir --publish never --config.mac.identity=- --config.forceCodeSigning=false
+          test -x release/mac-arm64/Auris.app/Contents/MacOS/Auris
+          node tests/electron/notes-vmark-presentation-smoke.cjs --footer-only --app release/mac-arm64/Auris.app 2>&1 | tee vault-verify-evidence/footer.log
       - name: Upload synthetic test evidence
         if: always()
         uses: actions/upload-artifact@v4

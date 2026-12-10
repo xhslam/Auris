@@ -1511,21 +1511,30 @@ describe("NotesWorkbench", () => {
     expect(editorCanvas).not.toBeNull();
     expect(terminalPane?.style.width).toBe("620px");
 
+    // A 1200px shell must reserve the 250px explorer, 320px writing column,
+    // and the splitter before letting the terminal grow.
     fireEvent.mouseDown(separator, { clientX: 1000 });
     fireEvent.mouseMove(window, { clientX: 900 });
     fireEvent.mouseUp(window);
 
     expect(workbench?.style.getPropertyValue("--notes-terminal-width")).toBe(
-      "720px",
+      "624px",
     );
-    expect(terminalPane?.style.width).toBe("720px");
+    expect(terminalPane?.style.width).toBe("624px");
 
     fireEvent.keyDown(separator, { key: "ArrowRight" });
 
     expect(workbench?.style.getPropertyValue("--notes-terminal-width")).toBe(
-      "688px",
+      "592px",
     );
-    expect(terminalPane?.style.width).toBe("688px");
+    expect(terminalPane?.style.width).toBe("592px");
+
+    // After collapsing the explorer, the same separator can travel farther.
+    await user.click(screen.getByRole("button", { name: "收起文件栏" }));
+    fireEvent.mouseDown(separator, { clientX: 1000 });
+    fireEvent.mouseMove(window, { clientX: 900 });
+    fireEvent.mouseUp(window);
+    expect(terminalPane?.style.width).toBe("692px");
   });
 
   it("opens the most recently used live tab with Ctrl+Tab", () => {

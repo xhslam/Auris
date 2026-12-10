@@ -2,7 +2,7 @@ name: Windows packaged startup verification
 
 on:
   push:
-    branches: [fix/windows-startup-readiness, fix/notes-save-conflict]
+    branches: [fix/windows-startup-readiness, fix/notes-save-conflict, design/notes-quiet-workbench]
   workflow_dispatch:
 
 permissions:

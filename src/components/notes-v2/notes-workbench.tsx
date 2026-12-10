@@ -676,14 +676,17 @@ export function NotesWorkbench({
     ];
   }, [activeDocument, commandInfrastructure, commandPaletteItems, editorMode]);
 
+  // Reserve the file strip before sizing a side pane. Without this, its
+  // minimum editor budget includes the file strip and leaves no writing width.
+  const sidePaneAvailableWidth = Math.max(1, shellWidth - (explorerOpen ? 250 : 0));
   const resolvedTerminalWidth = useMemo(
-    () => clampRightSidebarWidth(terminalWidth, shellWidth, "terminal"),
-    [shellWidth, terminalWidth],
+    () => clampRightSidebarWidth(terminalWidth, sidePaneAvailableWidth, "terminal"),
+    [sidePaneAvailableWidth, terminalWidth],
   );
 
   const resolvedBrowserPaneWidth = useMemo(
-    () => clampBrowserSidePaneWidth(browserPaneWidth, shellWidth),
-    [browserPaneWidth, shellWidth],
+    () => clampBrowserSidePaneWidth(browserPaneWidth, sidePaneAvailableWidth),
+    [browserPaneWidth, sidePaneAvailableWidth],
   );
 
   const browserLayoutVersion = [
@@ -696,17 +699,17 @@ export function NotesWorkbench({
   const updateTerminalWidth = useCallback(
     (nextWidth: number) => {
       setTerminalWidth(
-        clampRightSidebarWidth(nextWidth, shellWidth, "terminal"),
+        clampRightSidebarWidth(nextWidth, sidePaneAvailableWidth, "terminal"),
       );
     },
-    [setTerminalWidth, shellWidth],
+    [setTerminalWidth, sidePaneAvailableWidth],
   );
 
   const updateBrowserPaneWidth = useCallback(
     (nextWidth: number) => {
-      setBrowserPaneWidth(clampBrowserSidePaneWidth(nextWidth, shellWidth));
+      setBrowserPaneWidth(clampBrowserSidePaneWidth(nextWidth, sidePaneAvailableWidth));
     },
-    [setBrowserPaneWidth, shellWidth],
+    [setBrowserPaneWidth, sidePaneAvailableWidth],
   );
 
   useEffect(() => {
@@ -751,43 +754,34 @@ export function NotesWorkbench({
   }, [shellWidth]);
 
   useEffect(() => {
-    if (!isTerminalSplitOpen) {
-      return;
-    }
+    let frame = 0;
+    let pendingX: number | null = null;
 
-    if (resolvedTerminalWidth !== terminalWidth) {
-      setTerminalWidth(resolvedTerminalWidth);
-    }
-  }, [isTerminalSplitOpen, resolvedTerminalWidth, terminalWidth]);
-
-  useEffect(() => {
-    if (!isBrowserPaneOpen) {
-      return;
-    }
-
-    if (resolvedBrowserPaneWidth !== browserPaneWidth) {
-      setBrowserPaneWidth(resolvedBrowserPaneWidth);
-    }
-  }, [browserPaneWidth, isBrowserPaneOpen, resolvedBrowserPaneWidth]);
-
-  useEffect(() => {
-    const handleMouseMove = (event: MouseEvent) => {
-      const dragState = terminalDragStateRef.current;
-
-      if (!dragState) {
-        return;
+    const commitPendingWidth = () => {
+      const current = terminalDragStateRef.current;
+      if (current && pendingX !== null) {
+        updateTerminalWidth(current.startWidth + current.startX - pendingX);
       }
-
-      updateTerminalWidth(
-        dragState.startWidth + (dragState.startX - event.clientX),
-      );
+      pendingX = null;
     };
 
-    const handleMouseUp = () => {
-      if (!terminalDragStateRef.current) {
-        return;
+    const handleMouseMove = (event: MouseEvent) => {
+      if (!terminalDragStateRef.current) return;
+      pendingX = event.clientX;
+      // One workspace layout per paint, even on high-polling mice.
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          commitPendingWidth();
+        });
       }
+    };
 
+    const finishDrag = () => {
+      if (!terminalDragStateRef.current) return;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      commitPendingWidth();
       terminalDragStateRef.current = null;
       setIsTerminalResizing(false);
       document.body.style.cursor = "";
@@ -795,10 +789,13 @@ export function NotesWorkbench({
     };
 
     window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("mouseup", finishDrag);
+    window.addEventListener("blur", finishDrag);
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("mouseup", finishDrag);
+      window.removeEventListener("blur", finishDrag);
+      if (frame) cancelAnimationFrame(frame);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
@@ -1005,6 +1002,80 @@ export function NotesWorkbench({
               viewPreferences={viewPreferences}
             />
             </div>
+            <footer aria-label="正文底栏" className="notes-v2__status-footer">
+              <div className="notes-v2__status-track">
+                <NotesWorkbenchBottomLeft
+                  onToggleExplorer={() => setExplorerOpen((open) => !open)}
+                  activeDocument={activeDocument}
+                  activePath={activePath}
+                  canGoBack={canGoBack}
+                  canGoForward={canGoForward}
+                  directoryInfo={directoryInfo}
+                  entries={entries}
+                  onCopyPath={onCopyPath}
+                  onCreateNote={onCreateNote}
+                  onCreateNoteInPath={onCreateNoteInPath}
+                  onCreateFolderInPath={onCreateFolderInPath}
+                  onDeletePath={onDeletePath}
+                  onGoBack={onGoBack}
+                  onGoForward={onGoForward}
+                  onRenamePath={onRenamePath}
+                  onRevealPath={onRevealPath}
+                  onMovePath={onMovePath}
+                  onOpenPath={onOpenPath}
+                  onPickDirectory={onPickDirectory}
+                  onReturnToFolder={onReturnToFolder}
+                  openPopover={openLeftPopover}
+                  returnFolderName={returnFolderName}
+                  setOpenPopover={setOpenLeftPopover}
+                />
+
+                <NotesWorkbenchBottomRight
+                  activeDocument={activeDocument}
+                  documentSaveState={activeDocumentSaveState}
+                  documents={documents}
+                  graphDocuments={graphDocuments}
+                  editorMode={editorMode}
+                  indexRebuildMessage={indexRebuildMessage}
+                  isRebuildingIndex={isRebuildingIndex}
+                  isTerminalSplitOpen={isTerminalSplitOpen}
+                  learningDependencyNeedsReview={activeLearningDependencyNeedsReview}
+                  learningQuery={learningQuery}
+                  learningSnippets={learningSnippets}
+                  noteOpenStrategy={activeOpenStrategy}
+                  onDeleteActiveNote={onDeleteActiveNote}
+                  onEditorModeChange={onEditorModeChange}
+                  onExportActiveDocumentHtml={onExportActiveDocumentHtml}
+                  onExportActiveDocumentPdf={onExportActiveDocumentPdf}
+                  onExportVault={onExportVault}
+                  onFormatCjk={onFormatCjk}
+                  onInsertSnippet={onInsertSnippet}
+                  onResolveLearningDependencyReview={handleResolveLearningDependencyReview}
+                  onEnsureGraphDocuments={onEnsureGraphDocuments}
+                  onLearningQueryChange={onLearningQueryChange}
+                  onOpenSourcePeek={handleOpenSourcePeek}
+                  onJumpToHeading={(line) => editorBridgeRef.current?.revealLine(line)}
+                  onOpenPath={onOpenPath}
+                  onRebuildIndex={onRebuildIndex}
+                  onRefresh={onRefresh}
+                  onRestoreLastDeleted={onRestoreLastDeleted}
+                  onRenameActiveNote={onRenameActiveNote}
+                  onSearchQueryChange={onSearchQueryChange}
+                  onTerminalSplitToggle={() => {
+                    setOpenLeftPopover(null);
+                    setIsBrowserPaneOpen(false);
+                    setIsTerminalSplitOpen((current) => !current);
+                  }}
+                  recentDocuments={recentDocuments}
+                  searchQuery={searchQuery}
+                  searchResults={searchResults}
+                  selectionState={selectionState}
+                  typography={typography}
+                  viewPreferences={viewPreferences}
+                  onViewPreferencesChange={handleViewPreferencesChange}
+                />
+              </div>
+            </footer>
           </main>
           {isBrowserPaneOpen ? (
             <>
@@ -1087,78 +1158,6 @@ export function NotesWorkbench({
           ) : null}
         </div>
 
-        <div className="notes-v2__status-footer">
-          <NotesWorkbenchBottomLeft
-            onToggleExplorer={() => setExplorerOpen((open) => !open)}
-            activeDocument={activeDocument}
-            activePath={activePath}
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            directoryInfo={directoryInfo}
-            entries={entries}
-            onCopyPath={onCopyPath}
-            onCreateNote={onCreateNote}
-            onCreateNoteInPath={onCreateNoteInPath}
-            onCreateFolderInPath={onCreateFolderInPath}
-            onDeletePath={onDeletePath}
-            onGoBack={onGoBack}
-            onGoForward={onGoForward}
-            onRenamePath={onRenamePath}
-            onRevealPath={onRevealPath}
-            onMovePath={onMovePath}
-            onOpenPath={onOpenPath}
-            onPickDirectory={onPickDirectory}
-            onReturnToFolder={onReturnToFolder}
-            openPopover={openLeftPopover}
-            returnFolderName={returnFolderName}
-            setOpenPopover={setOpenLeftPopover}
-          />
-
-          <NotesWorkbenchBottomRight
-            activeDocument={activeDocument}
-            documentSaveState={activeDocumentSaveState}
-            documents={documents}
-            graphDocuments={graphDocuments}
-            editorMode={editorMode}
-            indexRebuildMessage={indexRebuildMessage}
-            isRebuildingIndex={isRebuildingIndex}
-            isTerminalSplitOpen={isTerminalSplitOpen}
-            learningDependencyNeedsReview={activeLearningDependencyNeedsReview}
-            learningQuery={learningQuery}
-            learningSnippets={learningSnippets}
-            noteOpenStrategy={activeOpenStrategy}
-            onDeleteActiveNote={onDeleteActiveNote}
-            onEditorModeChange={onEditorModeChange}
-            onExportActiveDocumentHtml={onExportActiveDocumentHtml}
-            onExportActiveDocumentPdf={onExportActiveDocumentPdf}
-            onExportVault={onExportVault}
-            onFormatCjk={onFormatCjk}
-            onInsertSnippet={onInsertSnippet}
-            onResolveLearningDependencyReview={handleResolveLearningDependencyReview}
-            onEnsureGraphDocuments={onEnsureGraphDocuments}
-            onLearningQueryChange={onLearningQueryChange}
-            onOpenSourcePeek={handleOpenSourcePeek}
-            onJumpToHeading={(line) => editorBridgeRef.current?.revealLine(line)}
-            onOpenPath={onOpenPath}
-            onRebuildIndex={onRebuildIndex}
-            onRefresh={onRefresh}
-            onRestoreLastDeleted={onRestoreLastDeleted}
-            onRenameActiveNote={onRenameActiveNote}
-            onSearchQueryChange={onSearchQueryChange}
-            onTerminalSplitToggle={() => {
-              setOpenLeftPopover(null);
-              setIsBrowserPaneOpen(false);
-              setIsTerminalSplitOpen((current) => !current);
-            }}
-            recentDocuments={recentDocuments}
-            searchQuery={searchQuery}
-            searchResults={searchResults}
-            selectionState={selectionState}
-            typography={typography}
-            viewPreferences={viewPreferences}
-            onViewPreferencesChange={handleViewPreferencesChange}
-          />
-        </div>
         {/* Keep one session mounted, but never put its UI after the full-height
             workspace: overflow:hidden ancestors can still scroll it into view. */}
         <div

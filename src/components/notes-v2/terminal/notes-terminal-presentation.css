@@ -53,6 +53,20 @@
   left: 1px;
   background: var(--notes-line);
   opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* Easier to grab without making the divider look thicker or reflowing text. */
+.desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-splitter::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-splitter:is(:hover, :focus-visible, [data-active="true"])::before {
+  background: var(--notes-muted);
+  transform: none;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-pane .notes-v2__terminal-mode,
@@ -188,61 +202,70 @@
   min-width: 0;
 }
 
-/* The editor footer shares one space budget. Independent absolute clusters
-   overlap when a side pane leaves only a narrow writing column. Keep each
-   cluster relative so its existing popovers retain the same local anchor. */
+/* The editor footer occupies a real row of the writing canvas. Its actual
+   height, not a guessed overlay height, determines the scroll boundary. */
+.desktop-app-frame .notes-v2--minimal .notes-v2__minimal-canvas {
+  overflow: visible; /* Menus may open across the workspace; content still scrolls inside the editor. */
+}
+
 .desktop-app-frame .notes-v2--minimal .notes-v2__status-footer {
-  position: absolute;
+  position: relative;
   z-index: 30;
-  bottom: 0;
-  left: calc(var(--sidebar-rail-left, 8px) + var(--sidebar-rail-width, 30px) + 16px);
-  right: 23px;
+  flex: 0 0 auto;
+  padding-inline: min(var(--notes-document-gutter), 10%);
+  pointer-events: none;
+}
+
+.desktop-app-frame .notes-v2--minimal:not([data-terminal-open="true"]):not([data-browser-pane-open="true"])
+  .notes-v2__status-track {
+  /* Keep the final action clear of the floating assistant on the window edge. */
+  padding-inline-end: max(0px, calc(64px - var(--notes-document-gutter)));
+}
+
+.desktop-app-frame .notes-v2--minimal .notes-v2__status-track {
+  position: relative;
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   column-gap: 8px;
   min-height: 40px;
-  pointer-events: none;
+  margin-inline: auto;
+  max-width: var(--notes-editor-content-width, 50em);
+  font-size: var(--notes-editor-font-size, 18px);
 }
 
-.desktop-app-frame .notes-v2--minimal[data-terminal-open="true"] .notes-v2__status-footer {
-  right: calc(var(--notes-terminal-width, 620px) + 23px);
-}
-
-.desktop-app-frame .notes-v2--minimal[data-browser-pane-open="true"] .notes-v2__status-footer {
-  right: calc(var(--notes-browser-pane-width, 520px) + 23px);
-}
-
-/* Next's extracted CSS can place the legacy redesign sheet after this file.
-   Outrank its terminal offset rule instead of depending on import order. */
-.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__status-footer > .notes-v2__corner-cluster {
-  position: relative;
+/* The track, not either cluster, anchors menus one space above the controls. */
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__status-track > .notes-v2__corner-cluster {
+  position: static;
   inset: auto !important;
   min-width: 0;
   max-width: 100%;
-  gap: 4px !important;
+  gap: 2px 4px !important;
   color: var(--notes-muted);
   pointer-events: auto;
 }
 
-.desktop-app-frame .notes-v2--minimal .notes-v2__status-footer > .notes-v2__corner-cluster--left {
-  flex: 1 1 140px;
-  min-width: 128px;
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__status-track > .notes-v2__corner-cluster--left {
+  flex: 1 1 128px;
+  flex-wrap: wrap;
+  min-height: 40px;
+  height: auto !important;
 }
 
-.desktop-app-frame .notes-v2--minimal .notes-v2__status-footer > .notes-v2__corner-cluster--right {
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__status-track > .notes-v2__corner-cluster--right {
   flex: 0 1 auto;
   flex-wrap: wrap;
   justify-content: flex-end;
   min-height: 40px;
   height: auto !important;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__status-footer .notes-v2__active-note-pill {
   flex: 0 1 auto;
-  min-width: 0;
-  max-width: min(260px, 100%);
+  min-width: min(48px, 100%);
+  max-width: min(260px, 100% - 84px);
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__active-note-title {
@@ -255,10 +278,20 @@
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__status-footer .notes-v2__corner-icon {
   flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__status-footer .notes-v2__corner-stat {
   color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The 24px targets already leave room between the 14px icons. Remove only
+   spare inter-button space when the terminal or browser narrows the canvas. */
+.desktop-app-frame .notes-v2.notes-v2--minimal:is([data-terminal-open="true"], [data-browser-pane-open="true"])
+  .notes-v2__status-track > .notes-v2__corner-cluster--right {
+  column-gap: 1px !important;
 }
 
 /* The legacy <=900px rule hides every stat, including actionable review. */
@@ -266,6 +299,7 @@
 .desktop-app-frame .notes-v2--minimal .notes-v2__status-footer button[data-attention="true"] {
   display: inline-flex;
   align-items: center;
+  min-height: 24px;
 }
 
 .desktop-app-frame .notes-v2--minimal[data-terminal-open="true"] .notes-v2__status-footer [data-footer-detail],
@@ -273,11 +307,20 @@
   display: none;
 }
 
-/* A 40px title row plus a wrapped 58px save/review/action cluster needs 98px.
-   Keep a small gap above that measured narrow-column footer. */
-.desktop-app-frame .notes-v2.notes-v2--minimal[data-terminal-open="true"] .notes-v2__editor-pane,
-.desktop-app-frame .notes-v2.notes-v2--minimal[data-browser-pane-open="true"] .notes-v2__editor-pane {
-  padding-bottom: 104px !important;
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__status-track .notes-v2__corner-popover:not([data-size="mermaid"]) {
+  bottom: calc(100% + 6px) !important;
+  max-width: max(232px, 100%);
+}
+
+.desktop-app-frame .notes-v2--minimal .notes-v2__status-track .notes-v2__corner-popover[data-anchor="bottom-left"] { left: 0; }
+.desktop-app-frame .notes-v2--minimal .notes-v2__status-track .notes-v2__corner-popover[data-anchor="bottom-right"]:not([data-size="mermaid"]) { right: 0; }
+
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__minimal-canvas :is(.notes-v2__editor-pane, .notes-v2__reading-pane) {
+  padding-bottom: 8px !important;
+}
+
+.desktop-app-frame .notes-v2.notes-v2--minimal .notes-v2__minimal-canvas :is(.ProseMirror, .cm-scroller) {
+  padding-bottom: 16px !important;
 }
 
 /* VMark v0.9.99 terminal-panel.css, f2bf1b3fc (ISC; see vmark-port notice).

@@ -11,6 +11,7 @@
  */
 
 .desktop-app-frame .notes-v2--minimal {
+  --notes-document-gutter: clamp(20px, 3vw, 60px);
   --notes-document-font: var(--notes-editor-font-latin, -apple-system),
     var(--notes-editor-font-cjk, "PingFang SC"), sans-serif;
   --notes-document-line-height: calc(
@@ -22,7 +23,69 @@
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__editor-pane {
-  padding: 24px clamp(20px, 3vw, 60px) 48px;
+  padding: 24px var(--notes-document-gutter) 48px;
+}
+
+/* Let the image carry the visual weight; zoom and the file name stay in chrome. */
+.notes-v2__image-viewer {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.notes-v2__image-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--notes-line);
+  color: var(--notes-muted);
+  font-size: 12px;
+}
+
+.notes-v2__image-name {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notes-v2__image-zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.desktop-app-frame .notes-v2--explorer .notes-v2__image-tools button {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  background: transparent;
+  color: var(--notes-muted);
+  box-shadow: none;
+}
+
+.desktop-app-frame .notes-v2--explorer .notes-v2__image-tools button:is(:hover, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--notes-ink) 9%, transparent);
+  color: var(--notes-ink);
+}
+
+.desktop-app-frame .notes-v2--explorer :is(.notes-v2__image-tools button, .notes-v2__image-canvas):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--notes-ink) 62%, var(--notes-bg));
+  outline-offset: -2px;
+}
+
+.notes-v2__image-percent {
+  min-width: 4ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__editor-heading,

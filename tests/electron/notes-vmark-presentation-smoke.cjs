@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
+const { resolveTerminalDaemonPaths } = require("../../electron/terminal-daemon-paths.cjs");
 const { _electron } = require("playwright");
 
 const FIXTURE = "# Notes 展示对照\n\n中文、English 和 2026 应当清晰排列，正文保持舒适的行距。\n\n## 按内容分配表格空间\n\n| 项目 | 说明与下一步 | 状态 |\n| --- | --- | --- |\n| 终端 | 直接使用真实 shell，保留 ANSI 颜色、光标和完整交互。 | 待验收 |\n| 文字 | 正文应舒展清晰，段落间距稳定，长段落也能轻松阅读。 | 进行中 |\n| 表格 | 短字段保持紧凑，较长的说明获得更多空间；窄窗口可以横向滚动。 | 待验收 |\n\n`inline code`\n";
@@ -123,8 +124,10 @@ async function footerMetrics(page) {
     return {
       viewportWidth: document.documentElement.clientWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
-      sidebarExpanded: document.querySelector(".desktop-app-sidebar")?.dataset.expanded,
+      explorerExpanded: !!document.querySelector(".notes-explorer"),
       footer: box(footer), left: box(left), right: box(right),
+      canvas: box(document.querySelector(".notes-v2__minimal-canvas")),
+      editorPane: box(document.querySelector(".notes-v2__editor-pane")),
       clusterOffsets: [left, right].map(element => ({ left: getComputedStyle(element).left, right: getComputedStyle(element).right, position: getComputedStyle(element).position })),
       title: { text: title.textContent, clientWidth: title.clientWidth, scrollWidth: title.scrollWidth, textOverflow: getComputedStyle(title).textOverflow, whiteSpace: getComputedStyle(title).whiteSpace },
       actionCount: right.querySelectorAll(".notes-v2__corner-icon").length,
@@ -148,11 +151,17 @@ function assertFooter(metrics, context) {
   const overlapHeight = Math.min(metrics.left.bottom, metrics.right.bottom) - Math.max(metrics.left.y, metrics.right.y);
   assert(overlapWidth <= 1 || overlapHeight <= 1, `${context}: left and right footer clusters must not overlap`);
   assert(metrics.clusterOffsets.every(offset => ["0px", "auto"].includes(offset.left) && ["0px", "auto"].includes(offset.right)), `${context}: relative clusters must not retain legacy absolute offsets`);
-  assert.equal(metrics.actionCount, 7, `${context}: all seven footer actions must remain available`);
+  // The review action is a button styled as a status, not a corner icon.
+  // The six right-side icons are the same on main and this candidate.
+  assert.equal(metrics.actionCount, 6, `${context}: all six right-hand footer icons must remain available`);
+  for (const name of ["打开关系图", "打开终端面板", "Markdown 与微信公众号预览分屏", "打开笔记检索面板", "More note actions"]) {
+    assert(metrics.buttons.some(button => button.name === name), `${context}: missing footer action ${name}`);
+  }
   assert(metrics.saveStateVisible, `${context}: save state must remain visible`);
   assert(metrics.reviewVisible, `${context}: learning dependency review must remain visible`);
-  assert(parseFloat(metrics.editorPaddingBottom) >= 80, `${context}: editor must reserve space for a two-row footer`);
-  assert(metrics.footer.height <= parseFloat(metrics.editorPaddingBottom), `${context}: footer must remain within the editor's reserved space`);
+  assert(metrics.editorPane.bottom <= metrics.footer.y + 1, `${context}: the editor must end before the footer in normal flow`);
+  assert(metrics.footer.x >= metrics.canvas.x - 1 && metrics.footer.right <= metrics.canvas.right + 1, `${context}: footer must follow the actual writing column`);
+  assert(Math.abs(metrics.footer.bottom - metrics.canvas.bottom) <= 1, `${context}: footer must share the writing column's bottom edge`);
   assert(metrics.detailsHidden, `${context}: split panes should hide optional metadata`);
   assert.equal(metrics.title.textOverflow, "ellipsis", `${context}: long title must use ellipsis`);
   assert(metrics.title.clientWidth > 0 && metrics.title.scrollWidth > metrics.title.clientWidth, `${context}: long title must actually be constrained`);
@@ -246,13 +255,14 @@ async function verifyFooterBoundary(app, page, evidence, diagnostic = false) {
     await app.evaluate(({ BrowserWindow }, nextWidth) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes("/notes")).setSize(nextWidth, 900), width);
     await page.waitForFunction(nextWidth => document.documentElement.clientWidth === nextWidth, width);
     for (const expanded of [false, true]) {
-      const currentExpanded = await page.locator(".desktop-app-sidebar").getAttribute("data-expanded");
-      if (currentExpanded !== String(expanded)) await page.getByRole("button", { name: expanded ? "展开侧栏" : "收起侧栏", exact: true }).click();
-      await page.waitForFunction(value => document.querySelector(".desktop-app-sidebar")?.dataset.expanded === String(value), expanded);
-      await page.waitForFunction(value => {
-        const width = document.querySelector(".desktop-app-sidebar")?.getBoundingClientRect().width;
-        return value ? width >= 239 : width <= 31;
-      }, expanded);
+      const explorer = page.locator(".notes-explorer");
+      if (await explorer.isVisible() !== expanded) {
+        const toggle = expanded
+          ? page.getByRole("button", { name: "展开文件栏", exact: true })
+          : explorer.getByRole("button", { name: "收起文件栏", exact: true });
+        await toggle.click();
+      }
+      await explorer.waitFor({ state: expanded ? "visible" : "hidden" });
       await wakeFooter(page);
       const metrics = await footerMetrics(page);
       evidence.footerCases.push({ requestedWidth: width, belowNativeMinimum: width < evidence.originalMinimumSize[0], expanded, pane: "terminal", ...metrics });
@@ -334,7 +344,11 @@ async function main() {
   const footerCssProbePath = argument("--footer-css-probe");
   assert(!footerCssProbePath || footerOnly, "CSS injection is only allowed in an explicitly marked footer diagnostic run");
   const keep = process.argv.includes("--keep");
-  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "auris-vmark-presentation-"));
+  // Darwin's per-user TMPDIR plus the smoke profile and daemon suffix can
+  // exceed sockaddr_un.sun_path. Use a short private temp directory so the
+  // test exercises the real PTY instead of timing out before its IPC bind.
+  const tempBase = process.platform === "darwin" ? "/tmp" : os.tmpdir();
+  const temporaryRoot = fs.mkdtempSync(path.join(tempBase, "auris-vmark-"));
   const vaultRoot = path.join(temporaryRoot, "vault");
   fs.mkdirSync(vaultRoot);
   const fixturePath = argument("--fixture") || path.join(vaultRoot, "展示对照.md");
@@ -344,6 +358,10 @@ async function main() {
   const userData = suppliedUserData ? path.resolve(suppliedUserData) : path.join(temporaryRoot, "user-data");
   if (suppliedUserData) {
     assert([os.tmpdir(), "/tmp", "/private/tmp"].some(root => userData.startsWith(`${path.resolve(root)}${path.sep}`)), "Only a temporary profile may be reused by this smoke test");
+  }
+  const daemonPaths = resolveTerminalDaemonPaths({ isolationRoot: userData, isPackaged: Boolean(appPath) });
+  if (process.platform === "darwin") {
+    assert(Buffer.byteLength(daemonPaths.daemonSocketPath) < 104, "Isolated terminal socket exceeds Darwin's Unix socket path limit.");
   }
   const useInternalVault = !baseline && !footerOnly && !argument("--fixture") && !suppliedUserData;
   if (useInternalVault) {
@@ -417,6 +435,12 @@ async function main() {
     evidence.typography = await page.locator(".ProseMirror p").first().evaluate(element => {
       const style = getComputedStyle(element);
       return { fontSize: style.fontSize, fontFamily: style.fontFamily, lineHeight: style.lineHeight };
+    });
+    // This suite asserts xterm DOM rows, not GPU pixels. Reuse the same
+    // supported renderer setting as the real Windows PTY smoke test.
+    await page.evaluate(() => {
+      localStorage.setItem("auris.notes.terminal.webgl", "false");
+      window.dispatchEvent(new Event("auris:notes-terminal-settings"));
     });
     await toggleTerminal(page);
     await page.locator(".xterm-helper-textarea").first().waitFor({ state: "visible", timeout: 30_000 });
@@ -606,7 +630,22 @@ async function main() {
     }
     throw error;
   } finally {
-    if (app) await app.close();
+    if (app) {
+      // A packaged app can keep its terminal utility alive during Playwright
+      // teardown. Bound cleanup so CI preserves the actual smoke outcome.
+      const child = app.process();
+      let timer;
+      try {
+        await Promise.race([
+          app.close(),
+          new Promise(resolve => {
+            timer = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 8_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (!keep) fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
 }

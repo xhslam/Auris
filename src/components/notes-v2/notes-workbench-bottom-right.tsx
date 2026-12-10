@@ -1,5 +1,7 @@
 "use client";
 
+import { Columns, DotsThree, Graph, ListDashes, Terminal, TextT } from "@phosphor-icons/react";
+
 import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { NotesContentMermaidPanel } from "@/components/notes-v2/notes-content-mermaid-panel";
 import {
@@ -173,7 +175,7 @@ export function NotesWorkbenchBottomRight({
         title={NOTES_UI_COPY.rightRail.graph.open}
         type="button"
       >
-        <span aria-hidden="true">⁂</span>
+        <Graph aria-hidden="true" size={14} />
       </button>
       <button
         aria-pressed={isTerminalSplitOpen}
@@ -184,7 +186,7 @@ export function NotesWorkbenchBottomRight({
         title={NOTES_UI_COPY.rightRail.terminal.open}
         type="button"
       >
-        <span aria-hidden="true">›_</span>
+        <Terminal aria-hidden="true" size={14} />
       </button>
       <button
         aria-label={editorToggleLabel}
@@ -202,7 +204,7 @@ export function NotesWorkbenchBottomRight({
         title={editorToggleLabel}
         type="button"
       >
-        <span aria-hidden="true">T</span>
+        <TextT aria-hidden="true" size={14} />
       </button>
       <button
         aria-label={NOTES_UI_COPY.toolbar.wechatSplit.label}
@@ -213,7 +215,7 @@ export function NotesWorkbenchBottomRight({
         title={NOTES_UI_COPY.toolbar.wechatSplit.title}
         type="button"
       >
-        <span aria-hidden="true">◫</span>
+        <Columns aria-hidden="true" size={14} />
       </button>
       <button
         aria-expanded={openPopover === "library"}
@@ -223,7 +225,7 @@ export function NotesWorkbenchBottomRight({
         title={NOTES_UI_COPY.rightRail.library.open}
         type="button"
       >
-        <span aria-hidden="true">≡</span>
+        <ListDashes aria-hidden="true" size={14} />
       </button>
       <button
         aria-expanded={openPopover === "overflow"}
@@ -233,7 +235,7 @@ export function NotesWorkbenchBottomRight({
         title="More note actions"
         type="button"
       >
-        <span aria-hidden="true">…</span>
+        <DotsThree aria-hidden="true" size={14} />
       </button>
 
 

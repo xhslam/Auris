@@ -593,10 +593,11 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
           ref={scrollContainerRef}
           style={{
+            "--notes-tree-step": `${indentWidth}px`,
             height: "100%",
             overflowY: "auto",
             position: "relative",
-          }}
+          } as CSSProperties}
         >
           <div
             style={{

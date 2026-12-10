@@ -101,7 +101,7 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
           <p className="notes-explorer__hint" role="status">正在连接笔记库…</p>
         ) : isLoading && !tree.entries.length ? <p className="notes-explorer__hint" role="status">正在加载文件…</p> : (
           <>
-            <NotesFileTree {...tree} ref={treeRef} entries={entries} filterActive={Boolean(needle)} rowHeight={34} indentWidth={20} sortDescending={sortDescending} key={resolvedDirectoryInfo?.vaultPath ?? "vault"} variant="obsidian" />
+            <NotesFileTree {...tree} ref={treeRef} entries={entries} filterActive={Boolean(needle)} rowHeight={28} indentWidth={16} sortDescending={sortDescending} key={resolvedDirectoryInfo?.vaultPath ?? "vault"} variant="obsidian" />
             {!entries.length ? <p className="notes-explorer__hint" role="status">{needle ? "没有匹配的文件" : "文件夹为空，点击上方新建文档。"}</p> : null}
           </>
         )}

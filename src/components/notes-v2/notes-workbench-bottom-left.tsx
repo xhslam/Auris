@@ -1,5 +1,7 @@
 "use client";
 
+import { ArrowLeft, ArrowRight, Plus } from "@phosphor-icons/react";
+
 import { useCallback } from "react";
 import { NotesFileTree } from "@/components/notes-v2/notes-file-tree";
 import { NotesWorkbenchPopover } from "@/components/notes-v2/notes-workbench-popover";
@@ -92,7 +94,7 @@ export function NotesWorkbenchBottomLeft({
         }
         type="button"
       >
-        <span aria-hidden="true">←</span>
+        <ArrowLeft aria-hidden="true" size={14} />
       </button>
       <button
         aria-label="前进到下一个打开的文件"
@@ -102,7 +104,7 @@ export function NotesWorkbenchBottomLeft({
         title="前进到下一个打开的文件 (Alt + →)"
         type="button"
       >
-        <span aria-hidden="true">→</span>
+        <ArrowRight aria-hidden="true" size={14} />
       </button>
       <button
         aria-label={`Open workspace switcher for ${getDocumentTitle(activeDocument)}`}
@@ -126,7 +128,7 @@ export function NotesWorkbenchBottomLeft({
         title={NOTES_UI_COPY.headerActions.newNote}
         type="button"
       >
-        <span aria-hidden="true">+</span>
+        <Plus aria-hidden="true" size={14} />
       </button>
 
       {!onToggleExplorer ? <NotesWorkbenchPopover
