@@ -50,11 +50,11 @@ describe("NotesExplorer", () => {
     expect(screen.getByRole("button", { name: "筛选文件" })).toHaveFocus();
   });
 
-  it("uses 34px virtual rows, 20px child indentation, and reversible name sorting", () => {
+  it("uses 28px virtual rows, 16px child indentation, and reversible name sorting", () => {
     setup();
     const child = screen.getByRole("button", { name: "draft.md" }).closest("li")!;
-    expect(child.style.height).toBe("34px");
-    expect(child.style.getPropertyValue("--notes-tree-indent")).toBe("40px");
+    expect(child.style.height).toBe("28px");
+    expect(child.style.getPropertyValue("--notes-tree-indent")).toBe("32px");
     expect(screen.getByRole("button", { name: "notes" }).querySelector(".notes-explorer__entry-icon")).toBeNull();
     const rootNames = () => screen.getAllByRole("treeitem").filter((item) => item.getAttribute("aria-level") === "1").map((item) => item.textContent);
     const before = rootNames();
