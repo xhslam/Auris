@@ -55,14 +55,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .next/standalone/.next/static .next/standalone/public
-          cp -R .next/static/. .next/standalone/.next/static/
-          cp -R public/. .next/standalone/public/
-          (cd .next/standalone && exec env HOSTNAME=127.0.0.1 PORT=34889 node server.js) > vault-verify-evidence/footer-server.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:34889/notes >/dev/null
-          node tests/electron/notes-vmark-presentation-smoke.cjs --footer-only --dev-url http://127.0.0.1:34889 | tee vault-verify-evidence/footer.json
+          test "$(node -p process.arch)" = arm64
+          npm run desktop:island:build
+          npm run desktop:assemble
+          CSC_IDENTITY_AUTO_DISCOVERY=false npx --no-install electron-builder --mac --arm64 --dir --publish never --config.mac.identity=- --config.forceCodeSigning=false
+          test -x release/mac-arm64/Auris.app/Contents/MacOS/Auris
+          node tests/electron/notes-vmark-presentation-smoke.cjs --footer-only --app release/mac-arm64/Auris.app 2>&1 | tee vault-verify-evidence/footer.log
       - name: Upload synthetic test evidence
         if: always()
         uses: actions/upload-artifact@v4
