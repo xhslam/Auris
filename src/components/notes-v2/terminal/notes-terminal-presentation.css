@@ -53,6 +53,20 @@
   left: 1px;
   background: var(--notes-line);
   opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* Easier to grab without making the divider look thicker or reflowing text. */
+.desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-splitter::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-splitter:is(:hover, :focus-visible, [data-active="true"])::before {
+  background: var(--notes-muted);
+  transform: none;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__minimal-terminal-pane .notes-v2__terminal-mode,

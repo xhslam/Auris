@@ -87,6 +87,7 @@ async function main() {
             width: element.getBoundingClientRect().width,
             scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
             rowHeight: row?.getBoundingClientRect().height,
+            virtualRowHeight: row?.parentElement?.getBoundingClientRect().height,
             selectedBackground: style?.backgroundColor,
             fontSize: style?.fontSize,
             fontWeight: style?.fontWeight,
@@ -97,9 +98,10 @@ async function main() {
             pageScrollWidth: document.documentElement.scrollWidth,
           };
         });
-        assert.equal(metrics.rowHeight, 34);
+        assert.equal(metrics.rowHeight, 28);
+        assert.equal(metrics.rowHeight, metrics.virtualRowHeight);
         assert.equal(metrics.width, 250);
-        assert.equal(metrics.fontSize, "14px");
+        assert.equal(metrics.fontSize, "13px");
         assert.equal(metrics.searchHeight, 32);
         assert.equal(metrics.labelOverflow, "ellipsis");
         assert(metrics.truncated, "Long filename must actually truncate");

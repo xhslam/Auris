@@ -18286,10 +18286,14 @@ body:has(.notes-v2--minimal)::-webkit-scrollbar,
 .desktop-app-frame .notes-v2--explorer { --notes-explorer-width: 250px; }
 .desktop-app-frame .notes-v2--explorer .notes-v2__minimal-workspace { gap: 0; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer {
+  --notes-explorer-plane: color-mix(in srgb, var(--notes-ink) 4%, var(--notes-bg));
+  --notes-explorer-hover: color-mix(in srgb, var(--notes-ink) 6%, transparent);
+  --notes-explorer-selection: color-mix(in srgb, var(--notes-ink) 12%, transparent);
+  --notes-explorer-focus: color-mix(in srgb, var(--notes-ink) 62%, var(--notes-bg));
   display: flex; flex-direction: column; flex: 0 0 var(--notes-explorer-width);
   min-height: 0; min-width: 0; padding: 4px 0 0;
-  background: var(--notes-surface); color: var(--notes-text);
-  border-right: 1px solid var(--notes-line); font-size: 14px;
+  background: var(--notes-explorer-plane); color: var(--notes-text);
+  border-right: 1px solid var(--notes-line); font-size: 13px;
 }
 .desktop-app-frame .notes-v2--explorer .notes-explorer :is(button, summary, a) {
   appearance: none; background: transparent; color: inherit; border: 0;
@@ -18297,18 +18301,17 @@ body:has(.notes-v2--minimal)::-webkit-scrollbar,
   font: inherit; cursor: pointer; transform: none; text-decoration: none;
   display: flex; align-items: center; gap: 8px;
 }
-.desktop-app-frame .notes-v2--explorer .notes-explorer :is(button, summary, a):hover { background: color-mix(in srgb, var(--notes-text) 5%, transparent); }
+.desktop-app-frame .notes-v2--explorer .notes-explorer :is(button, summary, a):hover { background: var(--notes-explorer-hover); }
 .desktop-app-frame .notes-v2--explorer .notes-explorer button:disabled { opacity: .55; cursor: default; }
-.desktop-app-frame .notes-v2--explorer .notes-explorer :is(button, input, summary, a):focus-visible { outline: 2px solid var(--notes-accent); outline-offset: -2px; }
+.desktop-app-frame .notes-v2--explorer .notes-explorer :is(button, input, summary, a, [role="tree"]):focus-visible { outline: 2px solid var(--notes-explorer-focus); outline-offset: -2px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__title { min-width: 0; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__icon-button { flex: 0 0 28px; width: 28px; justify-content: center; padding: 4px; color: var(--notes-muted); }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-height: 36px;
-  padding: 0 12px 4px;
-  border-bottom: 1px solid var(--notes-line);
+  padding: 0 8px 4px;
   color: var(--notes-muted);
 }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__actions > button { flex: 0 0 28px; width: 28px; height: 28px; justify-content: center; padding: 4px; }
@@ -18324,7 +18327,7 @@ body:has(.notes-v2--minimal)::-webkit-scrollbar,
 }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__menu button { width: 100%; font-size: 12px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__search {
-  display: flex; align-items: center; gap: 4px; min-height: 32px; margin: 4px 12px 8px; padding: 0 8px;
+  display: flex; align-items: center; gap: 4px; min-height: 32px; margin: 2px 8px 6px; padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--notes-line) 65%, transparent); border-radius: 6px;
   background: color-mix(in srgb, var(--notes-bg) 45%, transparent); color: var(--notes-muted);
 }
@@ -18337,29 +18340,34 @@ body:has(.notes-v2--minimal)::-webkit-scrollbar,
 .desktop-app-frame .notes-v2--explorer .notes-explorer__search input::placeholder { color: var(--notes-muted); opacity: 1; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__search input::-webkit-search-cancel-button { display: none; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__search .notes-explorer__icon-button { min-height: 24px; height: 24px; width: 24px; flex-basis: 24px; }
-.desktop-app-frame .notes-v2--explorer .notes-explorer__files { flex: 1; min-height: 0; overflow: hidden; padding: 8px 14px 0; }
-.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__file-tree { padding: 0; background: transparent; font-size: 14px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--notes-text) 12%, transparent) transparent; }
+.desktop-app-frame .notes-v2--explorer .notes-explorer__files { flex: 1; min-height: 0; overflow: hidden; padding: 4px 8px 0; }
+.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__file-tree { padding: 0; background: transparent; font-size: inherit; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--notes-text) 12%, transparent) transparent; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-node { position: relative; margin: 0; padding: 0; }
 /* Each virtual row draws its ancestor guides, so windowed rows stay aligned. */
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__file-tree[data-variant="obsidian"] .notes-v2__tree-node::before {
-  content: ""; display: block; position: absolute; inset-block: 0; left: 0;
+  content: ""; display: block; position: absolute; inset-block: 0; inset-inline-start: 0;
   width: var(--notes-tree-indent, 0px); pointer-events: none;
-  background: repeating-linear-gradient(to right, transparent 0 15px, var(--notes-line) 15px 16px, transparent 16px 20px);
+  background: linear-gradient(to right, transparent 9px, var(--notes-line) 9px 10px, transparent 10px);
+  background-size: var(--notes-tree-step, 16px) 100%;
 }
 .desktop-app-frame .notes-v2--explorer .notes-explorer :is(.notes-v2__tree-file, .notes-v2__tree-directory) {
-  display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; min-height: 34px; border: 0; border-radius: 8px;
-  text-align: start; font-weight: 400; padding-block: 0; line-height: 20px; padding-inline-end: 8px; color: var(--notes-text);
+  /* The virtual row owns height. Don't duplicate it on the click target. */
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 4px;
+  text-align: start; font-weight: 400; padding-block: 0; line-height: 18px; padding-inline-end: 8px; color: var(--notes-text);
 }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-directory { padding-inline-start: calc(4px + var(--notes-tree-indent, 0px)); font-weight: 400; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-file { padding-inline-start: calc(22px + var(--notes-tree-indent, 0px)); }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-file[data-active="true"] {
-  background: color-mix(in srgb, var(--notes-text) 8%, transparent); color: var(--notes-text); box-shadow: none; font-weight: 500;
+  background: var(--notes-explorer-selection); color: var(--notes-text); box-shadow: none; font-weight: 550;
 }
-.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-file[data-active="true"]:hover { background: color-mix(in srgb, var(--notes-text) 11%, transparent); }
+.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-file[data-active="true"]:hover { background: color-mix(in srgb, var(--notes-ink) 15%, transparent); }
+.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-directory[data-drop-target="true"] { background: var(--notes-explorer-selection); outline: 1px solid var(--notes-explorer-focus); outline-offset: -1px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-explorer__entry-icon { flex: 0 0 16px; color: var(--notes-muted); margin-inline-end: 4px; }
+.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-explorer__entry-icon { flex: 0 0 16px; color: var(--notes-muted); margin-inline-end: 0; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-caret { display: flex; align-items: center; justify-content: center; flex: 0 0 12px; width: 12px; font-size: 12px; color: var(--notes-muted); transition: transform 120ms ease; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-extension { color: var(--notes-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+/* Markdown is the default in this explorer; only other formats need a badge. */
+.desktop-app-frame .notes-v2--explorer .notes-explorer .notes-v2__tree-file[data-kind="markdown"] .notes-v2__tree-extension { display: none; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer :is(.notes-explorer__hint, .notes-explorer__empty) { padding: 8px; color: var(--notes-muted); font-size: 12px; line-height: 1.6; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__footer { display: flex; align-items: center; flex: 0 0 40px; gap: 4px; border-top: 1px solid var(--notes-line); padding: 4px 8px; }
 .desktop-app-frame .notes-v2--explorer .notes-explorer__footer .notes-explorer__vault { flex: 1; min-width: 0; padding: 4px; gap: 8px; }

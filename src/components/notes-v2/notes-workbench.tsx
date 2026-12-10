@@ -771,23 +771,34 @@ export function NotesWorkbench({
   }, [browserPaneWidth, isBrowserPaneOpen, resolvedBrowserPaneWidth]);
 
   useEffect(() => {
-    const handleMouseMove = (event: MouseEvent) => {
-      const dragState = terminalDragStateRef.current;
+    let frame = 0;
+    let pendingX: number | null = null;
 
-      if (!dragState) {
-        return;
+    const commitPendingWidth = () => {
+      const current = terminalDragStateRef.current;
+      if (current && pendingX !== null) {
+        updateTerminalWidth(current.startWidth + current.startX - pendingX);
       }
-
-      updateTerminalWidth(
-        dragState.startWidth + (dragState.startX - event.clientX),
-      );
+      pendingX = null;
     };
 
-    const handleMouseUp = () => {
-      if (!terminalDragStateRef.current) {
-        return;
+    const handleMouseMove = (event: MouseEvent) => {
+      if (!terminalDragStateRef.current) return;
+      pendingX = event.clientX;
+      // One workspace layout per paint, even on high-polling mice.
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          commitPendingWidth();
+        });
       }
+    };
 
+    const finishDrag = () => {
+      if (!terminalDragStateRef.current) return;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      commitPendingWidth();
       terminalDragStateRef.current = null;
       setIsTerminalResizing(false);
       document.body.style.cursor = "";
@@ -795,10 +806,13 @@ export function NotesWorkbench({
     };
 
     window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("mouseup", finishDrag);
+    window.addEventListener("blur", finishDrag);
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("mouseup", finishDrag);
+      window.removeEventListener("blur", finishDrag);
+      if (frame) cancelAnimationFrame(frame);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
