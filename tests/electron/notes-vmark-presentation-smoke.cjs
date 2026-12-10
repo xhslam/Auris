@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
+const { resolveTerminalDaemonPaths } = require("../../electron/terminal-daemon-paths.cjs");
 const { _electron } = require("playwright");
 
 const FIXTURE = "# Notes 展示对照\n\n中文、English 和 2026 应当清晰排列，正文保持舒适的行距。\n\n## 按内容分配表格空间\n\n| 项目 | 说明与下一步 | 状态 |\n| --- | --- | --- |\n| 终端 | 直接使用真实 shell，保留 ANSI 颜色、光标和完整交互。 | 待验收 |\n| 文字 | 正文应舒展清晰，段落间距稳定，长段落也能轻松阅读。 | 进行中 |\n| 表格 | 短字段保持紧凑，较长的说明获得更多空间；窄窗口可以横向滚动。 | 待验收 |\n\n`inline code`\n";
@@ -337,7 +338,11 @@ async function main() {
   const footerCssProbePath = argument("--footer-css-probe");
   assert(!footerCssProbePath || footerOnly, "CSS injection is only allowed in an explicitly marked footer diagnostic run");
   const keep = process.argv.includes("--keep");
-  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "auris-vmark-presentation-"));
+  // Darwin's per-user TMPDIR plus the smoke profile and daemon suffix can
+  // exceed sockaddr_un.sun_path. Use a short private temp directory so the
+  // test exercises the real PTY instead of timing out before its IPC bind.
+  const tempBase = process.platform === "darwin" ? "/tmp" : os.tmpdir();
+  const temporaryRoot = fs.mkdtempSync(path.join(tempBase, "auris-vmark-"));
   const vaultRoot = path.join(temporaryRoot, "vault");
   fs.mkdirSync(vaultRoot);
   const fixturePath = argument("--fixture") || path.join(vaultRoot, "展示对照.md");
@@ -347,6 +352,10 @@ async function main() {
   const userData = suppliedUserData ? path.resolve(suppliedUserData) : path.join(temporaryRoot, "user-data");
   if (suppliedUserData) {
     assert([os.tmpdir(), "/tmp", "/private/tmp"].some(root => userData.startsWith(`${path.resolve(root)}${path.sep}`)), "Only a temporary profile may be reused by this smoke test");
+  }
+  const daemonPaths = resolveTerminalDaemonPaths({ isolationRoot: userData, isPackaged: Boolean(appPath) });
+  if (process.platform === "darwin") {
+    assert(Buffer.byteLength(daemonPaths.daemonSocketPath) < 104, "Isolated terminal socket exceeds Darwin's Unix socket path limit.");
   }
   const useInternalVault = !baseline && !footerOnly && !argument("--fixture") && !suppliedUserData;
   if (useInternalVault) {
