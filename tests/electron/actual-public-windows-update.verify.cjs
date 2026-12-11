@@ -111,8 +111,20 @@ async function main() {
  const dl=sess.page.getByRole("button",{name:"下载更新",exact:true});
  const restart=sess.page.getByRole("button",{name:"重启并安装",exact:true});
  if(!(await dl.isVisible())){await check.waitFor({state:"visible",timeout:30000});await check.click();}
- await sess.page.getByText("新版本 "+next,{exact:true}).waitFor({state:"visible",timeout:90000});
- await dl.waitFor({state:"visible",timeout:30000});const downloadAt=Date.now();await dl.click();
+ const panel=sess.page.locator("#updates");
+ const readUpdate=()=>sess.page.evaluate(async()=>{
+  const s=await window.shadowingDesktop.updates.getState();
+  return {status:s.status,next:s.updateInfo?.version,old:s.currentVersion,canInstallInPlace:s.canInstallInPlace};
+ });
+ await until("packaged updater failed to select public release "+next,100000,async()=>{
+  const snapshot=await readUpdate();
+  if(snapshot.status==="error"||snapshot.status==="stalled")throw Error("update status "+JSON.stringify(snapshot));
+  return snapshot.status==="available"&&snapshot.next===next&&snapshot.old===old&&snapshot.canInstallInPlace===true;
+ });
+ await dl.waitFor({state:"visible",timeout:30000});
+ const updateCardText=(await panel.locator(".auris-update__version").innerText({timeout:15000})).replace(/\s+/g," ").trim();
+ assert(updateCardText.includes("新版本 "+next)&&updateCardText.includes("当前 "+old),"wrong selected update: "+updateCardText);
+ result.discoveredUI=updateCardText;console.log("PUBLIC UPDATE CARD",updateCardText,JSON.stringify(await readUpdate()));const downloadAt=Date.now();await dl.click();
  await restart.waitFor({state:"visible",timeout:240000});result.timeMs.publicDownloadToReady=Date.now()-downloadAt;
  assert.equal(await hash(asar),oldHash,"merely downloading must not install");
  assert.equal(await prodConfig(config),oldFeed,"configuration must not change during public update");
