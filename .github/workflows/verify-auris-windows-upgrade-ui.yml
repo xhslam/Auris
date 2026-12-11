@@ -1,0 +1,101 @@
+name: Auris migration and real Windows File > Exit
+on:
+  push:
+    branches: [verify/auris-windows-upgrade-native-menu]
+permissions:
+  contents: read
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+jobs:
+  migration:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - from: "1.0.55"
+            to: "1.0.56"
+          - from: "1.0.56"
+            to: "1.0.57"
+    env:
+      FROM_VERSION: ${{ matrix.from }}
+      TO_VERSION: ${{ matrix.to }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: c4f1f0b8e0c951bcaa5467039c4179945e26a071
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: verify-harness
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tests/electron/AurisUpdateWindowProbe.cs
+            /tests/electron/actual-windows-update.verify.cjs
+          persist-credentials: false
+      - name: Check the isolated observer before packaging
+        shell: pwsh
+        run: |
+          node --check 'verify-harness/tests/electron/actual-windows-update.verify.cjs'
+          if ($LASTEXITCODE -ne 0) { throw 'Harness parse failed' }
+          $fw = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
+          $refs = (@('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll') | ForEach-Object { (Resolve-Path (Join-Path $fw ('WPF/' + $_))).Path }) -join ','
+          Copy-Item -LiteralPath 'verify-harness/tests/electron/AurisUpdateWindowProbe.cs' -Destination (Join-Path $env:RUNNER_TEMP 'AurisUpdateWindowProbe.cs')
+          Push-Location $env:RUNNER_TEMP
+          & (Join-Path $fw 'csc.exe') /nologo /target:exe /platform:x64 /out:AurisUpdateWindowProbe.exe "/reference:$refs" /reference:System.Windows.Forms.dll AurisUpdateWindowProbe.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Window observer did not compile' }
+          Pop-Location
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify source tree and build release frontend and Electron runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = 'cd05bdc76067a932bc273b113fe08b53d9f819bd'
+          test "$(node -p "require('./package.json').version")" = '1.0.56'
+          npm run build
+          npm run desktop:assemble:win
+          mkdir -p baseline
+          node scripts/extract-release-notes.cjs 1.0.56 > release-notes.md
+      - name: Download and verify public v1.0.55 baseline
+        if: matrix.from == '1.0.55'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v1.0.55 --repo xhslam/Auris --pattern Auris-1.0.55-win-x64.exe --dir baseline
+          printf '%s  %s\n' '8af262bcc2921bb3ceccaada445d223b99014ab785f09f24c003ab5c7617ff3d' 'baseline/Auris-1.0.55-win-x64.exe' | sha256sum -c -
+      - name: Package unmodified 1.0.56 candidate as baseline for next hop
+        if: matrix.from == '1.0.56'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --no-install electron-builder --win nsis --x64 --config.npmRebuild=false --config.directories.output=baseline-build --config.releaseInfo.releaseNotesFile=release-notes.md --publish never
+          cp baseline-build/Auris-1.0.56-win-x64.exe baseline/
+          npm version 1.0.57 --no-git-tag-version --ignore-scripts
+      - name: Build private target installer, never publish either fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --no-install electron-builder --win nsis --x64 --config.npmRebuild=false --config.releaseInfo.releaseNotesFile=release-notes.md --publish never
+          test -s "release/Auris-${TO_VERSION}-win-x64.exe"
+      - name: Verify actual replaced archive, automatic visible relaunch, data and subsequent editable state
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          Copy-Item 'verify-harness/tests/electron/actual-windows-update.verify.cjs' 'tests/electron/actual-windows-update.verify.cjs'
+          node 'tests/electron/actual-windows-update.verify.cjs'
+      - name: Keep synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auris-${{ matrix.from }}-to-${{ matrix.to }}-evidence
+          path: update-migration-evidence/
+          if-no-files-found: warn
+          retention-days: 5
