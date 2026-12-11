@@ -25,6 +25,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { prepareDocumentsForUpdateRestart } from "./update-restart-guard";
 import { toast } from "sonner";
 import { getDesktopBridge } from "@/platform/desktop/desktop-runtime";
 import {
@@ -228,6 +229,9 @@ export function useAppUpdateOperations() {
   const restartToInstall = useCallback(async () => {
     const bridge = getUpdatesBridge();
     if (!bridge) return { ok: false as const, reason: "NO_BRIDGE" };
+    if (!(await prepareDocumentsForUpdateRestart())) {
+      return { ok: false as const, reason: "UNSAVED_DOCUMENTS" };
+    }
     return bridge.quitAndInstall();
   }, []);
 
@@ -388,6 +392,9 @@ export function useAppUpdateChecker() {
     if (hasAutoDownloaded.current) return;
     if (
       status === "available" &&
+      // An older preference may be true on a build that can only open a website.
+      // Do not turn a background check into an unsolicited browser launch.
+      snapshot.canInstallInPlace &&
       settings.autoDownload &&
       updateInfo &&
       !(settings.skipVersion && updateInfo.version === settings.skipVersion)
@@ -395,7 +402,7 @@ export function useAppUpdateChecker() {
       hasAutoDownloaded.current = true;
       void downloadUpdate().catch(() => {});
     }
-  }, [downloadUpdate, settings.autoDownload, settings.skipVersion, status, updateInfo]);
+  }, [downloadUpdate, settings.autoDownload, settings.skipVersion, snapshot.canInstallInPlace, status, updateInfo]);
 
   // 回到非活动状态时重新武装自动下载（vmark 同款：idle 单独不会再次进入）。
   useEffect(() => {

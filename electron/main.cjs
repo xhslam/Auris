@@ -5047,6 +5047,12 @@ function registerDesktopHandlers() {
   ipcMain.handle("shadowing:updates:quit-and-install", async (event) => {
     requireTrustedDesktopEvent(event);
     const updater = await getAppUpdater();
+    // Electron's updater can close windows before the ordinary quit handler
+    // prompts about running terminals. Keep the staged update ready instead.
+    const sessions = terminalSessionManager?.listSessions() || [];
+    if (sessions.some((session) => session.backend === "pty" || session.process)) {
+      return { ok: false, reason: "ACTIVE_TERMINAL_SESSIONS" };
+    }
     return updater.quitAndInstall();
   });
 

@@ -1,12 +1,13 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadUpdateSettings } from "@/features/updates/update-settings";
+import { loadUpdateSettings, saveUpdateSettings } from "@/features/updates/update-settings";
 import {
   __resetAppUpdateStoreForTests,
   useAppUpdateStore,
 } from "@/features/updates/update-store";
 import {
   __resetUpdateCheckFlagsForTests,
+  useAppUpdateChecker,
   useAppUpdateOperations,
 } from "@/features/updates/use-app-updates";
 import type { DesktopUpdateSnapshot } from "@/platform/desktop/desktop-bridge";
@@ -32,19 +33,21 @@ function updateSnapshot(
 
 function installUpdatesBridge(checkResult: DesktopUpdateSnapshot) {
   const check = vi.fn(async () => checkResult);
+  const download = vi.fn(async () => checkResult);
+  const openReleases = vi.fn(async () => ({ ok: true }));
   window.shadowingDesktop = createTestDesktopBridge({
     updates: {
       check,
-      download: vi.fn(async () => checkResult),
+      download,
       getState: vi.fn(async () => checkResult),
       onStateChange: vi.fn(() => () => undefined),
-      openReleases: vi.fn(async () => ({ ok: true })),
+      openReleases,
       quitAndInstall: vi.fn(async () => ({ ok: true })),
       reset: vi.fn(async () => checkResult),
       recover: vi.fn(async () => ({ ok: true, snapshot: checkResult })),
     },
   });
-  return { check };
+  return { check, download, openReleases };
 }
 
 describe("useAppUpdateOperations", () => {
@@ -60,6 +63,29 @@ describe("useAppUpdateOperations", () => {
     __resetAppUpdateStoreForTests();
     __resetUpdateCheckFlagsForTests();
     vi.restoreAllMocks();
+  });
+
+  it.each([false, true])("respects install capability %s even with a persisted auto-download preference", async (canInstallInPlace) => {
+    saveUpdateSettings({ ...loadUpdateSettings(), autoCheckEnabled: false, autoDownload: true });
+    const bridge = installUpdatesBridge(updateSnapshot({
+      status: "available",
+      canInstallInPlace,
+      updateInfo: { currentVersion: "1.0.0", version: "2.0.0", notes: "", pubDate: "" },
+    }));
+    const { result, unmount } = renderHook(() => {
+      useAppUpdateChecker();
+      return useAppUpdateOperations();
+    });
+    await waitFor(() => expect(useAppUpdateStore.getState().snapshot.status).toBe("available"));
+    expect(bridge.download).toHaveBeenCalledTimes(canInstallInPlace ? 1 : 0);
+    expect(bridge.openReleases).not.toHaveBeenCalled();
+    // Do not wipe a preference that will work again in a signed build.
+    expect(loadUpdateSettings().autoDownload).toBe(true);
+    if (!canInstallInPlace) {
+      await act(async () => { await result.current.openReleasesPage(); });
+      expect(bridge.openReleases).toHaveBeenCalledOnce();
+    }
+    unmount();
   });
 
   it("records the IPC success even while the renderer store still contains an older error", async () => {

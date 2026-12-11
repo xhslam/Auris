@@ -112,6 +112,22 @@ describe("normalizeReleaseNotes", () => {
 });
 
 describe("createAppUpdater", () => {
+  it("stages a verified download without installing on ordinary quit and keeps it ready across a recheck", async () => {
+    const quitAndInstall = vi.fn();
+    const checkForUpdates = vi.fn(async () => ({ updateInfo: { version: "1.1.0" } }));
+    const { autoUpdater, updater } = createUpdater({ checkForUpdates, quitAndInstall }, { platform: "win32" });
+
+    await updater.check();
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+    expect(await updater.download()).toBe(true);
+    await updater.check();
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.getSnapshot().status).toBe("ready");
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(updater.quitAndInstall()).toEqual({ ok: true });
+    expect(quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
   it("starts idle", () => {
     const { updater } = createUpdater();
     expect(updater.getSnapshot().status).toBe("idle");
@@ -380,12 +396,12 @@ describe("createAppUpdater", () => {
     expect(updater.quitAndInstall()).toEqual({ ok: false, reason: UNSIGNED_CODE });
   });
 
-  it("installs when ready and signed", async () => {
+  it("preserves the native macOS handoff when ready and signed", async () => {
     const quitAndInstall = vi.fn();
     const { autoUpdater, updater } = createUpdater({
       checkForUpdates: async () => ({ updateInfo: { version: "2.0.0" } }),
       quitAndInstall,
-    });
+    }, { platform: "darwin" });
 
     await updater.check();
     autoUpdater.emit("update-downloaded", { version: "2.0.0" });

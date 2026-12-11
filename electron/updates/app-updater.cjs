@@ -165,6 +165,7 @@ function createAppUpdater(options) {
     releasesUrl = null,
     canInstallInPlace = true,
     supported = true,
+    platform = process.platform,
     log = () => {},
     now = () => Date.now(),
     checkStallAfterMs = 60_000,
@@ -363,6 +364,7 @@ function createAppUpdater(options) {
     // 会把正常的开发环境误报成“更新卡死”。
     if (!state.supported) return false;
     if (inFlight.check) return inFlight.check;
+    if (state.status === "ready" || state.status === "installing" || inFlight.download) return true;
     const generation = startOperation("check");
     const operation = (async () => {
       if (!hasFeed()) {
@@ -373,7 +375,8 @@ function createAppUpdater(options) {
       setStatus("checking", { stalledOperation: null });
       try {
         autoUpdater.autoDownload = false;
-        autoUpdater.autoInstallOnAppQuit = true;
+        // A staged update must wait for the explicit Restart to install action.
+        autoUpdater.autoInstallOnAppQuit = false;
         const result = await autoUpdater.checkForUpdates();
         if (!isCurrentOperation("check", generation)) return false;
         markActivity("check");
@@ -476,9 +479,17 @@ function createAppUpdater(options) {
       return { ok: false, reason: UNSIGNED_CODE };
     }
     setStatus("installing");
-    // isSilent=false 让安装器可见；isForceRunAfter=true 安装完拉起新版本。
-    autoUpdater.quitAndInstall(false, true);
-    return { ok: true };
+    // The user already confirmed inside Auris. NSIS only relaunches an assisted
+    // installer without a second Finish click when invoked silently with force-run.
+    // Keep native macOS handoff unchanged; normal quits never call this path.
+    try {
+      autoUpdater.quitAndInstall(platform === "win32", true);
+      return { ok: true };
+    } catch (cause) {
+      log("updater:restart-failed", toErrorMessage(cause, "Could not restart to install."));
+      setStatus("ready");
+      return { ok: false, reason: "RESTART_FAILED" };
+    }
   }
 
   async function openReleasesPage() {

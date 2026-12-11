@@ -107,6 +107,7 @@ win:
   # because Windows release builds currently have no signing certificate configured.
   signExecutable: false
 nsis:
+  include: build/update-handoff.nsh
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
