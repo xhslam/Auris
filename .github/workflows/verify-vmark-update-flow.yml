@@ -1,0 +1,23 @@
+name: Verify Auris staged updates
+on:
+  push:
+    branches: [verify/vmark-update-flow-final]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 386d214a133dae41a9034a09ba54908c0245df19
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify updater state, settings, restart guard, notes writes and immutable release metadata
+        run: npx vitest run tests/component/updates tests/unit/updates tests/unit/electron/app-updater.test.ts tests/unit/notes/use-notes-documents-save-integrity.test.tsx tests/unit/extract-release-notes.test.ts tests/unit/release-workflow.test.ts tests/unit/build-desktop-release.test.ts tests/unit/release-artifacts.test.ts
+      - run: npm run typecheck
