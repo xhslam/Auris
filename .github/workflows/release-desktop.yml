@@ -1,15 +1,17 @@
-name: Release Desktop App
+name: Release Desktop App v1.0.56 (verified main)
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches:
+      - release-trigger/auris-v1.0.56
 
 concurrency:
   group: desktop-release
   cancel-in-progress: false
 
 env:
+  VERIFIED_RELEASE_SHA: a3810a9717df73ad583ab4a638077e29146313a6
+  VERIFIED_RELEASE_TREE: cd05bdc76067a932bc273b113fe08b53d9f819bd
   # Explicit mode: adding a broken certificate never silently downgrades a signed release.
   MAC_SIGNING_MODE: ${{ vars.MAC_SIGNING_MODE || 'adhoc' }}
 
@@ -23,6 +25,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
@@ -30,13 +33,14 @@ jobs:
       - name: Check out tagged source
         uses: actions/checkout@v7
         with:
+          ref: a3810a9717df73ad583ab4a638077e29146313a6
           fetch-depth: 0
 
       - name: Validate version and release ordering
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: v1.0.56
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
@@ -93,6 +97,23 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
 
+      - name: Verify exact candidate and release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = xhslam/Auris
+          test "$(git rev-parse HEAD)" = "$VERIFIED_RELEASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$VERIFIED_RELEASE_TREE"
+          r="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$r/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_RELEASE_SHA"
+          gh api "$r/actions/runs/48812904153/jobs" --paginate --slurp | jq -e --arg sha '58da51083aa011a9a50a86116a04a853a106a385' '[.[].jobs[]|select(.head_sha == $sha and .conclusion == "success")|.name] | sort == ["migration (1.0.55, 1.0.56)","migration (1.0.56, 1.0.57)"]'
+          gh api "$r/actions/runs/48804665111/jobs" --paginate --slurp | jq -e --arg sha '31e45da0f72d257a448d76a18fa329cb0ef9985b' '[.[].jobs[]|select(.head_sha == $sha and .conclusion == "success")|.name] | index("quality") != null and index("mac-fallback") != null'
+          tag_sha="$(git ls-remote --tags origin "refs/tags/$TAG" | cut -f 1)"
+          if [[ -z "$tag_sha" ]]; then git push origin "$VERIFIED_RELEASE_SHA:refs/tags/$TAG"; else test "$tag_sha" = "$VERIFIED_RELEASE_SHA"; fi
+          test "$(gh api "$r/git/ref/tags/$TAG" --jq .object.sha)" = "$VERIFIED_RELEASE_SHA"
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,7 +130,7 @@ jobs:
             fi
             printf '\n\n' >> release-notes.md
             cat release-mode.md >> release-notes.md
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-notes.md --generate-notes --draft
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-notes.md --generate-notes --verify-tag --draft
           fi
 
   build-and-upload:
@@ -135,6 +156,8 @@ jobs:
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
+        with:
+          ref: a3810a9717df73ad583ab4a638077e29146313a6
 
       - name: Set up Node
         uses: actions/setup-node@v5
@@ -195,6 +218,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: a3810a9717df73ad583ab4a638077e29146313a6
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -216,7 +241,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate-release.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$VERIFIED_RELEASE_SHA"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   cleanup-aborted-release:
     name: Clean up aborted draft release
@@ -227,6 +256,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: a3810a9717df73ad583ab4a638077e29146313a6
       - name: Delete incomplete draft release
         env:
           GH_TOKEN: ${{ github.token }}
