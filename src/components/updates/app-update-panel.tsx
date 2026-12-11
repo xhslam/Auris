@@ -480,9 +480,9 @@ export function AppUpdatePanel() {
           </div>
         </div>
         <button
-          aria-pressed={settings.autoDownload}
+          aria-pressed={canInstallInPlace && settings.autoDownload}
           className="auris-update__switch"
-          data-on={settings.autoDownload ? "true" : "false"}
+          data-on={canInstallInPlace && settings.autoDownload ? "true" : "false"}
           disabled={!canInstallInPlace}
           onClick={() => updateSetting("autoDownload", !settings.autoDownload)}
           type="button"
