@@ -1,6 +1,8 @@
 import {
+  markUpdateRestartRecoverySaved,
   prepareDocumentsForUpdateRestart,
   registerUpdateRestartGuard,
+  trackUpdateRestartRecovery,
 } from "@/features/updates/update-restart-guard";
 
 describe("update restart guard", () => {
@@ -21,6 +23,21 @@ describe("update restart guard", () => {
       removeSave();
       removeConflict();
     }
+    await expect(prepareDocumentsForUpdateRestart()).resolves.toBe(true);
+  });
+
+  it("waits for a route-unmount recovery; an older completion cannot certify newer bytes", async () => {
+    const draft = { vaultRoot: "/vault", path: "draft.md", rawSource: "one" };
+    let finish!: (value: boolean) => void;
+    void trackUpdateRestartRecovery(draft, new Promise<boolean>((resolve) => { finish = resolve; }));
+    const result = prepareDocumentsForUpdateRestart();
+    await Promise.resolve();
+    void trackUpdateRestartRecovery({ ...draft, rawSource: "two" }, Promise.resolve(false));
+    finish(true);
+    await expect(result).resolves.toBe(false);
+    markUpdateRestartRecoverySaved(draft.vaultRoot, draft.path, "one");
+    await expect(prepareDocumentsForUpdateRestart()).resolves.toBe(false);
+    markUpdateRestartRecoverySaved(draft.vaultRoot, draft.path, "two");
     await expect(prepareDocumentsForUpdateRestart()).resolves.toBe(true);
   });
 

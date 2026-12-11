@@ -479,8 +479,14 @@ function createAppUpdater(options) {
     }
     setStatus("installing");
     // isSilent=false 让安装器可见；isForceRunAfter=true 安装完拉起新版本。
-    autoUpdater.quitAndInstall(false, true);
-    return { ok: true };
+    try {
+      autoUpdater.quitAndInstall(false, true);
+      return { ok: true };
+    } catch (cause) {
+      log("updater:restart-failed", toErrorMessage(cause, "Could not restart to install."));
+      setStatus("ready");
+      return { ok: false, reason: "RESTART_FAILED" };
+    }
   }
 
   async function openReleasesPage() {

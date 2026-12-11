@@ -1,6 +1,10 @@
 "use client";
 
-import { registerUpdateRestartGuard } from "@/features/updates/update-restart-guard";
+import {
+  markUpdateRestartRecoverySaved,
+  registerUpdateRestartGuard,
+  trackUpdateRestartRecovery,
+} from "@/features/updates/update-restart-guard";
 
 import {
   startTransition,
@@ -25,7 +29,7 @@ import type { NoteDocument } from "@/features/notes/documents/document-types";
 import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
 import { searchDocuments } from "@/features/notes/documents/document-search";
 import {
-  captureNotesRecoveryDraft,
+  captureNotesRecoveryDraft as persistNotesRecoveryDraft,
   clearNotesRecoveryDraft,
   listNotesRecoveryDrafts,
   recordNotesHistoryVersion,
@@ -136,6 +140,10 @@ function resolveResumePath(
         document.path.includes(resumeNoteId),
     )?.path ?? null
   );
+}
+
+function captureNotesRecoveryDraft(draft: Parameters<typeof persistNotesRecoveryDraft>[0]) {
+  return trackUpdateRestartRecovery(draft, persistNotesRecoveryDraft(draft));
 }
 
 export function useNotesDocuments(input: UseNotesDocumentsInput) {
@@ -765,6 +773,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
           const hasNewerSource = () => dirtyPathsRef.current[path] === true &&
             (liveDocumentsRef.current[path]?.rawSource ?? rawSource) !== rawSource;
           if (!hasNewerSource()) {
+            markUpdateRestartRecoverySaved(renderedRoot, path, rawSource);
             await clearNotesRecoveryDraft(path, renderedRoot, rawSource).catch(() => undefined);
           }
           if (!scopeIsCurrent() || !isCurrentSaveTarget(saveClaim)) {
