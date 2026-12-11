@@ -363,6 +363,7 @@ function createAppUpdater(options) {
     // 会把正常的开发环境误报成“更新卡死”。
     if (!state.supported) return false;
     if (inFlight.check) return inFlight.check;
+    if (state.status === "ready" || state.status === "installing" || inFlight.download) return true;
     const generation = startOperation("check");
     const operation = (async () => {
       if (!hasFeed()) {
@@ -373,7 +374,8 @@ function createAppUpdater(options) {
       setStatus("checking", { stalledOperation: null });
       try {
         autoUpdater.autoDownload = false;
-        autoUpdater.autoInstallOnAppQuit = true;
+        // A staged update must wait for the explicit Restart to install action.
+        autoUpdater.autoInstallOnAppQuit = false;
         const result = await autoUpdater.checkForUpdates();
         if (!isCurrentOperation("check", generation)) return false;
         markActivity("check");

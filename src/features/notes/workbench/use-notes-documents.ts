@@ -1,5 +1,7 @@
 "use client";
 
+import { registerUpdateRestartGuard } from "@/features/updates/update-restart-guard";
+
 import {
   startTransition,
   useCallback,
@@ -1306,6 +1308,12 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
 
     return results.every(Boolean);
   }, [saveDirtyDocument, workspace.openTabs]);
+
+  useEffect(() => registerUpdateRestartGuard(async () => {
+    // Recheck the live set after the writes: an edit typed while saving must
+    // keep the update staged rather than closing the editor with unsaved bytes.
+    return await handleSaveAllDocuments() && !Object.values(dirtyPathsRef.current).some(Boolean);
+  }), [handleSaveAllDocuments]);
 
   useEffect(() => {
     const dirtyDocumentPaths = Object.keys(dirtyPaths).filter(

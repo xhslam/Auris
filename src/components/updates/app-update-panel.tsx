@@ -131,6 +131,7 @@ export function AppUpdatePanel() {
     useAppUpdateOperations();
   const { settings, update: updateSetting } = useAppUpdateSettings();
   const [isRestarting, setIsRestarting] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
   const [isRepositorySyncing, setIsRepositorySyncing] = useState(false);
   const [isReleasePublishing, setIsReleasePublishing] = useState(false);
   const [repositorySyncMessage, setRepositorySyncMessage] = useState<string | null>(null);
@@ -357,10 +358,18 @@ export function AppUpdatePanel() {
                   disabled={isRestarting}
                   onClick={() => {
                     setIsRestarting(true);
+                    setRestartError(null);
                     void restartToInstall().then((result) => {
-                      if (!result.ok) {
-                        setIsRestarting(false);
-                      }
+                      if (result.ok) return;
+                      setIsRestarting(false);
+                      setRestartError(result.reason === "UNSAVED_DOCUMENTS"
+                        ? "有笔记未能保存。请处理写入冲突或保存失败后再重启。"
+                        : result.reason === "ACTIVE_TERMINAL_SESSIONS"
+                          ? "还有终端任务在运行。结束任务后再重启安装。"
+                          : "暂时无法重启安装，请重试。");
+                    }).catch(() => {
+                      setIsRestarting(false);
+                      setRestartError("暂时无法重启安装，请重试。");
                     });
                   }}
                   type="button"
@@ -419,6 +428,8 @@ export function AppUpdatePanel() {
           ) : null}
         </div>
       ) : null}
+
+      {restartError && status === "ready" ? <p className="auris-update__desc" role="alert">{restartError}</p> : null}
 
       {downloadProgress && !updateInfo ? <UpdateProgressBar /> : null}
 

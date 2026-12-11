@@ -112,6 +112,22 @@ describe("normalizeReleaseNotes", () => {
 });
 
 describe("createAppUpdater", () => {
+  it("stages a verified download without installing on ordinary quit and keeps it ready across a recheck", async () => {
+    const quitAndInstall = vi.fn();
+    const checkForUpdates = vi.fn(async () => ({ updateInfo: { version: "1.1.0" } }));
+    const { autoUpdater, updater } = createUpdater({ checkForUpdates, quitAndInstall });
+
+    await updater.check();
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+    expect(await updater.download()).toBe(true);
+    await updater.check();
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.getSnapshot().status).toBe("ready");
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(updater.quitAndInstall()).toEqual({ ok: true });
+    expect(quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
+  });
+
   it("starts idle", () => {
     const { updater } = createUpdater();
     expect(updater.getSnapshot().status).toBe("idle");

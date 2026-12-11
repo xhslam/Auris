@@ -25,6 +25,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { prepareDocumentsForUpdateRestart } from "./update-restart-guard";
 import { toast } from "sonner";
 import { getDesktopBridge } from "@/platform/desktop/desktop-runtime";
 import {
@@ -228,6 +229,9 @@ export function useAppUpdateOperations() {
   const restartToInstall = useCallback(async () => {
     const bridge = getUpdatesBridge();
     if (!bridge) return { ok: false as const, reason: "NO_BRIDGE" };
+    if (!(await prepareDocumentsForUpdateRestart())) {
+      return { ok: false as const, reason: "UNSAVED_DOCUMENTS" };
+    }
     return bridge.quitAndInstall();
   }, []);
 

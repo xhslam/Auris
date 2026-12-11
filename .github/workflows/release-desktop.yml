@@ -88,6 +88,11 @@ jobs:
             *) echo "::error::MAC_SIGNING_MODE must be adhoc or developer-id"; exit 1 ;;
           esac
 
+      - name: Extract required notes from tagged changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,7 +107,9 @@ jobs:
             else
               printf '%s\n' 'macOS: Developer ID signed build. Windows: use the NSIS .exe installer for automatic updates.' > release-mode.md
             fi
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-mode.md --generate-notes --draft
+            printf '\n\n' >> release-notes.md
+            cat release-mode.md >> release-notes.md
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-notes.md --generate-notes --draft
           fi
 
   build-and-upload:
@@ -143,9 +150,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Prepare identical notes for the installed updater
+        env:
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
+
       - name: Build and upload update artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          AURIS_RELEASE_NOTES_FILE: release-notes.md
           MAC_SIGNING_MODE: ${{ env.MAC_SIGNING_MODE }}
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -196,6 +209,8 @@ jobs:
           set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release-download
           node scripts/verify-release-artifacts.cjs release-download "$VERSION" latest-mac.yml latest.yml
+          node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
+          node -e 'const fs = require("node:fs"), yaml = require("yaml"), expected = fs.readFileSync("release-notes.md", "utf8").trim(); for (const name of ["latest-mac.yml", "latest.yml"]) { const data = yaml.parse(fs.readFileSync("release-download/" + name, "utf8")); if (data.releaseNotes?.trim() !== expected) throw new Error(name + " does not carry the tagged changelog"); }'
 
       - name: Publish verified draft release
         env:

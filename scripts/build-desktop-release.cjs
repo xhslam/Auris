@@ -51,6 +51,10 @@ function resolveBuildCommand(options = {}) {
   const platform = options.platform || process.platform;
   const { env, extraArgs } = sanitizeSigningEnv(options.env, options);
 
+  if (env.AURIS_RELEASE_NOTES_FILE) {
+    extraArgs.push(`--config.releaseInfo.releaseNotesFile=${env.AURIS_RELEASE_NOTES_FILE}`);
+  }
+
   let npmScript = "desktop:release:build:mac";
   if (platform === "win32") {
     npmScript = "desktop:release:build:win";
