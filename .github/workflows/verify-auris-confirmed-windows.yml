@@ -1,7 +1,7 @@
 name: Auris exact release Windows migration
 on:
   push:
-    branches: [verify/auris-confirmed-windows-handoff-v2]
+    branches: [verify/auris-confirmed-windows-handoff-v3]
 permissions:
   contents: read
 env:
@@ -74,7 +74,8 @@ jobs:
         shell: pwsh
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $csc /nologo /target:exe /platform:x64 /out:AurisUpdateWindowProbe.exe 'verify-harness/tests/electron/AurisUpdateWindowProbe.cs'
+          Copy-Item -LiteralPath 'verify-harness/tests/electron/AurisUpdateWindowProbe.cs' -Destination 'AurisUpdateWindowProbe.cs'
+          & $csc /nologo /target:exe /platform:x64 /out:AurisUpdateWindowProbe.exe AurisUpdateWindowProbe.cs
           if ($LASTEXITCODE -ne 0) { throw 'Window observer did not compile' }
           Copy-Item 'verify-harness/tests/electron/actual-windows-update.verify.cjs' 'tests/electron/actual-windows-update.verify.cjs'
           node 'tests/electron/actual-windows-update.verify.cjs'
