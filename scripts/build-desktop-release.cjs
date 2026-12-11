@@ -8,8 +8,12 @@ function sanitizeSigningEnv(env = process.env, options = {}) {
   const sanitized = { ...env };
   const platform = options.platform || process.platform;
   const signingMode = options.signingMode || sanitized.MAC_SIGNING_MODE || "adhoc";
+  const notarization = sanitized.MAC_NOTARIZATION_MODE || "off";
 
   if (platform === "darwin") {
+    if (!["off", "required"].includes(notarization) || (notarization === "required" && signingMode !== "developer-id")) {
+      throw new Error("Required notarization needs Developer ID signing");
+    }
     if (signingMode === "developer-id") {
       const cscLink = sanitized.MAC_CSC_LINK || sanitized.CSC_LINK;
       const cscKeyPassword = sanitized.MAC_CSC_KEY_PASSWORD || sanitized.CSC_KEY_PASSWORD;
@@ -18,10 +22,14 @@ function sanitizeSigningEnv(env = process.env, options = {}) {
       }
       sanitized.CSC_LINK = cscLink;
       sanitized.CSC_KEY_PASSWORD = cscKeyPassword;
-      return {
-        env: sanitized,
-        extraArgs: ["--config.forceCodeSigning=true"],
-      };
+      const extraArgs = ["--config.forceCodeSigning=true"];
+      if (notarization === "required") {
+        if (!sanitized.APPLE_ID || !sanitized.APPLE_APP_SPECIFIC_PASSWORD || !sanitized.APPLE_TEAM_ID) {
+          throw new Error("Required notarization needs APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID");
+        }
+        extraArgs.push("--config.mac.hardenedRuntime=true", "--config.mac.notarize=true");
+      }
+      return { env: sanitized, extraArgs };
     }
 
     // Default to ad-hoc signing for macOS: strictly ensure no empty or partial certificate variables reach electron-builder

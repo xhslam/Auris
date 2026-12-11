@@ -12,6 +12,7 @@ concurrency:
 env:
   # Explicit mode: adding a broken certificate never silently downgrades a signed release.
   MAC_SIGNING_MODE: ${{ vars.MAC_SIGNING_MODE || 'adhoc' }}
+  MAC_NOTARIZATION_MODE: ${{ vars.MAC_NOTARIZATION_MODE || 'off' }}
 
 permissions:
   contents: read
@@ -88,6 +89,22 @@ jobs:
             *) echo "::error::MAC_SIGNING_MODE must be adhoc or developer-id"; exit 1 ;;
           esac
 
+      - name: Validate optional macOS notarization mode
+        env:
+          APPLE_ID: ${{ secrets.MAC_NOTARY_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.MAC_NOTARY_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.MAC_NOTARY_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          case "$MAC_NOTARIZATION_MODE" in
+            off) ;;
+            required)
+              test "$MAC_SIGNING_MODE" = developer-id || { echo "::error::Required notarization also requires Developer ID signing"; exit 1; }
+              test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || { echo "::error::Missing macOS notarization credentials"; exit 1; }
+              ;;
+            *) echo "::error::MAC_NOTARIZATION_MODE must be off or required"; exit 1 ;;
+          esac
+
       - name: Extract required notes from tagged changelog
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -162,6 +179,9 @@ jobs:
           MAC_SIGNING_MODE: ${{ env.MAC_SIGNING_MODE }}
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ matrix.name == 'macOS Apple Silicon' && env.MAC_NOTARIZATION_MODE == 'required' && secrets.MAC_NOTARY_APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.name == 'macOS Apple Silicon' && env.MAC_NOTARIZATION_MODE == 'required' && secrets.MAC_NOTARY_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.name == 'macOS Apple Silicon' && env.MAC_NOTARIZATION_MODE == 'required' && secrets.MAC_NOTARY_TEAM_ID || '' }}
         run: node scripts/build-desktop-release.cjs
 
       - name: Verify macOS signature
@@ -175,6 +195,25 @@ jobs:
           else
             grep -q 'Signature=adhoc' <<< "$signature"
           fi
+
+      - name: Verify notarized app from the actual updater ZIP
+        if: matrix.name == 'macOS Apple Silicon' && env.MAC_NOTARIZATION_MODE == 'required'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(release/Auris-*-mac.zip)
+          test "${#zips[@]}" -eq 1
+          extracted="$(mktemp -d)"
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -x -k "${zips[0]}" "$extracted"
+          candidate="$extracted/Auris.app"
+          test -d "$candidate"
+          codesign --verify --deep --strict "$candidate"
+          codesign -dv --verbose=4 "$candidate" 2>&1 | grep -q "flags=.*runtime"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$candidate/Contents/Info.plist" | grep -Fx 'com.auris.desktop'
+          xcrun stapler validate "$candidate"
+          spctl --assess --type execute --verbose=4 "$candidate"
+          node scripts/verify-macos-terminal-permissions.cjs "$candidate" --require-signature
 
       - name: Verify updater metadata was produced for this version
         shell: bash

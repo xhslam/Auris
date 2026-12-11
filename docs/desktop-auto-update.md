@@ -21,7 +21,9 @@
 
 然后将 Actions 的仓库变量 `MAC_SIGNING_MODE` 设为 `developer-id`。该模式强制签名并检查 Developer ID；凭据错误时直接失败，不会悄悄降级到 ad-hoc。其他变量值同样拒绝发布。
 
-从当前 ad-hoc 安装版切换到签名版时，需要手动安装一次正式签名版本。后续保持相同 Apple 开发者身份。签名与 Apple 公证是不同环节，本工作流尚未新增公证；首次安装体验仍需在真实 Mac 上检查。
+从当前 ad-hoc 安装版切换到签名版时，需要手动安装一次正式签名版本。后续保持相同 Apple 开发者身份。签名与 Apple 公证是不同环节。要开启经过公证的应用更新包，在 GitHub Actions Secrets 中额外配置 `MAC_NOTARY_APPLE_ID`（Apple ID）、`MAC_NOTARY_APP_SPECIFIC_PASSWORD`（App 专用密码，不是 Apple ID 登录密码）、`MAC_NOTARY_TEAM_ID`（Apple Developer Team ID），再配置 Actions 变量 `MAC_NOTARIZATION_MODE=required`。未配置时仍用原路径；开启后缺少凭据、公证失败或更新 ZIP 解出的 App 未通过签名、票据、Gatekeeper 与权限检查，均不会公开发布。不要在聊天或源码里粘贴证书、密码或私钥。
+
+迁移顺序：先用相同的 `com.auris.desktop`、现有应用名和更新源构建并验证签名版 A；旧临时签名版不会通过就地安装，用户从官方发布页手动把 A 替换到原应用位置一次（不删除 Auris 的应用支持目录或 Vault）。再用相同 Developer ID/Team 签发后续版本 B，在隔离 Mac 验证 A 内下载、重启、B 版本、Vault/恢复草稿和权限不变。此开关只公证并验证更新 ZIP 内的应用；独立 DMG 的公证/装订和首装 Gatekeeper 验收仍需补齐，不能宣称已与 VMark 的 DMG 首装完全一致。
 
 ## 每次正式发布
 
