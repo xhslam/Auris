@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = a3810a9717df73ad583ab4a638077e29146313a6
           test "$(git rev-parse 'HEAD^{tree}')" = cd05bdc76067a932bc273b113fe08b53d9f819bd
-          gh api /repos/xhslam/Auris/releases/latest --jq '.tag_name' | grep -Fx v1.0.56
+          test "$(gh api repos/xhslam/Auris/releases/latest --jq '.tag_name' | tr -d '\r\n')" = v1.0.56
           mkdir -p baseline published
           gh release download v1.0.55 --repo xhslam/Auris --pattern Auris-1.0.55-win-x64.exe --dir baseline
           gh release download v1.0.56 --repo xhslam/Auris --pattern latest.yml --pattern Auris-1.0.56-win-x64.zip --dir published
