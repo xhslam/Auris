@@ -165,6 +165,7 @@ function createAppUpdater(options) {
     releasesUrl = null,
     canInstallInPlace = true,
     supported = true,
+    platform = process.platform,
     log = () => {},
     now = () => Date.now(),
     checkStallAfterMs = 60_000,
@@ -478,9 +479,11 @@ function createAppUpdater(options) {
       return { ok: false, reason: UNSIGNED_CODE };
     }
     setStatus("installing");
-    // isSilent=false 让安装器可见；isForceRunAfter=true 安装完拉起新版本。
+    // The user already confirmed inside Auris. NSIS only relaunches an assisted
+    // installer without a second Finish click when invoked silently with force-run.
+    // Keep native macOS handoff unchanged; normal quits never call this path.
     try {
-      autoUpdater.quitAndInstall(false, true);
+      autoUpdater.quitAndInstall(platform === "win32", true);
       return { ok: true };
     } catch (cause) {
       log("updater:restart-failed", toErrorMessage(cause, "Could not restart to install."));
