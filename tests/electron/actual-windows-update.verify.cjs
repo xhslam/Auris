@@ -1,0 +1,124 @@
+"use strict";
+// Isolated official-installer regression. No install command is issued after
+// clicking restart; the updater must replace the watched package AND relaunch it.
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const { createReadStream } = require("node:fs");
+const net = require("node:net"), http = require("node:http"), path = require("node:path");
+const { spawn, execFileSync } = require("node:child_process");
+const { setTimeout: sleep } = require("node:timers/promises");
+const { chromium } = require("playwright"), yaml = require("yaml");
+const old = process.env.FROM_VERSION, next = process.env.TO_VERSION;
+assert.equal(process.platform, "win32"); assert.equal(process.env.GITHUB_ACTIONS, "true");
+assert(["1.0.55>1.0.56","1.0.56>1.0.57"].includes(old+">"+next));
+const out = path.resolve("update-migration-evidence");
+const result = {old, next, phases:[], requests:[], timeMs:{}};
+const phase = name => { result.phases.push({name, at:Date.now()}); console.log("PHASE", name); };
+const env = Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|SYSTEMDRIVE|PROGRAM.*|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|TEMP|TMP|PROCESSOR_.*|NUMBER_OF_PROCESSORS|USERNAME|USERDOMAIN|PUBLIC|ALLUSERSPROFILE|COMPUTERNAME|COMMONPROGRAMFILES.*)$/i.test(k)));
+env.NEXT_TELEMETRY_DISABLED = "1";
+async function hash(file,algo="sha256") {
+ const h=crypto.createHash(algo); for await (const chunk of createReadStream(file)) h.update(chunk);
+ return h.digest(algo==="sha512"?"base64":"hex");
+}
+async function until(label,ms,fn) {
+ const end=Date.now()+ms; let last; do { try { const v=await fn(); if(v)return v; } catch(e) { last=e; } await sleep(450); } while(Date.now()<end);
+ throw new Error(label+(last?": "+last.message:""));
+}
+const listen = (s,port=0) => new Promise((res,rej)=>s.once("error",rej).listen(port,"127.0.0.1",()=>res(s.address().port)));
+function ps(src,exe) {return execFileSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",src],{env:{...env,AURIS_TEST_EXE:exe},encoding:"utf8",timeout:15000}).trim();}
+const wins = exe => ps("Get-Process -Name Auris -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:AURIS_TEST_EXE -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.Id }",exe).split(/\s+/).filter(Boolean).map(Number);
+async function attach(exe,root) {
+ const s=net.createServer();const port=await listen(s);await new Promise(r=>s.close(r));
+ const child=spawn(exe,["--remote-debugging-address=127.0.0.1","--remote-debugging-port="+port],{cwd:root,env,stdio:"ignore"});child.unref();
+ let spawnError;child.on("error",e=>{spawnError=e;});const url="http://127.0.0.1:"+port;
+ await until("renderer CDP unavailable",90000,async()=>{if(spawnError)throw spawnError;return (await fetch(url+"/json/version",{signal:AbortSignal.timeout(1500)})).ok});
+ const browser=await chromium.connectOverCDP(url);const page=await until("packaged Auris page unavailable",90000,async()=> browser.contexts().flatMap(c=>c.pages()).find(p=>{try {const u=new URL(p.url());return u.hostname==="127.0.0.1"&&u.protocol==="http:";}catch{return false}}));
+ await page.waitForLoadState("domcontentloaded");return {child,browser,page,origin:new URL(page.url()).origin};
+}
+async function openNote(page) {
+  if (!new URL(page.url()).pathname.startsWith("/notes")) await page.getByRole("link", { name: "本地笔记", exact: true }).click({ timeout: 60_000 });
+  const tree = page.getByRole("tree").first();
+  const group = tree.getByRole("button", { name: "group-0", exact: true });
+  await group.waitFor({ state: "visible", timeout: 30_000 });
+  if (await group.getAttribute("aria-expanded") !== "true") await group.click();
+  await tree.getByRole("button", { name: "note-0.md", exact: true }).click({ timeout: 15_000 });
+  const editor = page.locator('.ProseMirror[contenteditable="true"]').first();
+  await editor.waitFor({ state: "visible", timeout: 30_000 });
+  return editor;
+}
+
+async function main() {
+ const root=await fs.mkdtemp(path.join(process.env.RUNNER_TEMP,"auris-gate-"));
+ const installation=path.join(root,"Auris"), exe=path.join(installation,"Auris.exe"), asar=path.join(installation,"resources","app.asar");
+ // The launched-by-installer process has NO artificial profile/Playwright env.
+ // Seed the ephemeral runner's real product profile without overwriting anything.
+ const profile=path.join(process.env.APPDATA,"auris"), vault=path.join(root,"vault"), note=path.join(vault,"group-0","note-0.md");
+ const marker="Windows migration marker "+next, afterMarker=" editable after restart "+next;
+ await fs.mkdir(path.dirname(note),{recursive:true}); await fs.writeFile(note,"# Synthetic startup note 0\n",{flag:"wx"});
+ await fs.mkdir(profile,{recursive:true});await fs.writeFile(path.join(profile,"shadowing-desktop-config.json"),JSON.stringify({vaultPath:vault,knownVaultRoots:[vault],pluginsEnabled:{},mcp:{enabled:false,startOnLaunch:false}}),{flag:"wx"});
+ await fs.mkdir(out,{recursive:true});
+ const filename="Auris-"+next+"-win-x64.exe", file=path.resolve("release",filename);
+ const candidateHash=await hash("release/win-unpacked/resources/app.asar");
+ const bytes=(await fs.stat(file)).size, sha512=await hash(file,"sha512");result.candidateAsarSha256=candidateHash;
+ const manifest=yaml.stringify({version:next,files:[{url:filename,sha512,size:bytes}],path:filename,sha512,releaseDate:new Date().toISOString(),releaseNotes:"Private updater acceptance"});
+ const server=http.createServer((req,res)=>{
+ const pathname=new URL(req.url,"http://127.0.0.1").pathname;result.requests.push([req.method,pathname,Boolean(req.headers.range)]);
+ if(pathname==="/latest.yml"){res.setHeader("Content-Type","text/yaml");return res.end(manifest);}
+ if(pathname!=="/"+filename){res.statusCode=404;return res.end();}
+ const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||"");const start=range?Number(range[1]):0,end=range&&range[2]?Number(range[2]):bytes-1;
+ if(range){res.statusCode=206;res.setHeader("Content-Range","bytes "+start+"-"+end+"/"+bytes);} res.setHeader("Content-Length",end-start+1);res.setHeader("Accept-Ranges","bytes");res.setHeader("Content-Type","application/octet-stream");
+ if(req.method==="HEAD")return res.end();createReadStream(file,{start,end}).on("error",e=>res.destroy(e)).pipe(res);
+ });
+ let sess;
+ try{
+ phase("install genuine baseline into registered per-user directory");assert(!installation.includes(" "));
+ execFileSync(path.resolve("baseline","Auris-"+old+"-win-x64.exe"),["/S","/currentuser","/D="+installation],{timeout:180000,stdio:"inherit",env});
+ const oldHash=await hash(asar);assert.notEqual(oldHash,candidateHash);
+ const beforeVersion=ps("(Get-Item -LiteralPath $env:AURIS_TEST_EXE).VersionInfo.ProductVersion",exe);assert(beforeVersion.startsWith(old),beforeVersion);
+ const port=await listen(server);const config=path.join(installation,"resources","app-update.yml");const original=yaml.parse(await fs.readFile(config,"utf8"));assert.equal(original.provider,"github");
+ // Isolate discovery only; no signing/digest checks are changed or injected.
+ await fs.writeFile(config,yaml.stringify({...original,owner:undefined,repo:undefined,provider:"generic",url:"http://127.0.0.1:"+port,useMultipleRangeRequest:false}));
+ phase("exercise packaged note editor and save original state");
+ sess=await attach(exe,root);let editor=await openNote(sess.page);await editor.locator("h1").click();await editor.press("End");await sess.page.keyboard.insertText(" "+marker);await sess.page.keyboard.press("Control+s");
+ await until("editor save",30000,async()=>(await fs.readFile(note,"utf8")).includes(marker));const saved=await fs.readFile(note,"utf8");
+ async function stage(ctx){
+ await ctx.page.goto(ctx.origin+"/settings?section=about&check=1#updates",{waitUntil:"domcontentloaded"});
+ const dl=ctx.page.getByRole("button",{name:"下载更新",exact:true});const restart=ctx.page.getByRole("button",{name:"重启并安装",exact:true});
+ await until("in-app download/ready button missing",60000,async()=>await dl.isVisible()||await restart.isVisible());
+ if(await dl.isVisible())await dl.click();
+ await restart.waitFor({state:"visible",timeout:120000});assert.equal(await hash(asar),oldHash,"download must not install");
+ return restart;
+ }
+ phase("discover and stage inside actual Settings UI");
+ let restart=await stage(sess);
+ if(old==="1.0.56"){
+ phase("ordinary close does not apply the staged update");const closed=ps("$p=Get-Process -Id "+sess.child.pid+"; if ($p.Path -ne $env:AURIS_TEST_EXE) {throw 'unexpected path'}; $p.CloseMainWindow()",exe);assert.equal(closed,"True");
+ await until("ordinary app quit",30000,()=>{try{process.kill(sess.child.pid,0);return false}catch{return true}});
+ await sleep(2500);assert.equal(await hash(asar),oldHash);
+ sess=await attach(exe,root);restart=await stage(sess);
+ }
+ phase("explicit restart from application");
+ const oldPid=sess.child.pid;const stamp=Date.now();await restart.click({noWaitAfter:true}).catch(e=>{if(!/closed|destroyed/i.test(String(e)))throw e});
+ await until("old process did not exit",60000,()=>{try{process.kill(oldPid,0);return false}catch{return true}});
+ phase("wait for identical installed bytes and actual automatic relaunch");
+ let lastStamp;
+ await until("installer did not replace the registered application",180000,async()=>{const st=await fs.stat(asar);const stamp=st.size+"/"+st.mtimeMs;if(stamp===lastStamp)return false;const val=await hash(asar);lastStamp=stamp;return val===candidateHash;});
+ result.timeMs.replace=Date.now()-stamp;const newPid=await until("installer did not automatically restore a real window",100000,()=>wins(exe).find(p=>p!==oldPid));
+ const installedVersion=ps("(Get-Item -LiteralPath $env:AURIS_TEST_EXE).VersionInfo.ProductVersion",exe);assert(installedVersion.startsWith(next),installedVersion);
+ result.autoRelaunch={differentPid:true,version:installedVersion,visibleWindow:true};result.timeMs.window=Date.now()-stamp;
+ assert.equal(await fs.readFile(note,"utf8"),saved);
+ // The updater's normal relaunch has no automation flags: observe it first,
+ // then close just its window normally and reopen with renderer-only CDP to verify editing.
+ const handled=ps("$p=Get-Process -Id "+newPid+"; if ($p.Path -ne $env:AURIS_TEST_EXE) {throw 'unexpected path'}; $p.CloseMainWindow()",exe);assert.equal(handled,"True");
+ await until("confirmed relaunched process did not close cleanly",40000,()=>{try{process.kill(newPid,0);return false}catch{return true}});
+ phase("reopen exact installed version and verify preserved note is editable");
+ sess=await attach(exe,root);editor=await openNote(sess.page);await editor.getByText(marker,{exact:false}).waitFor({timeout:25000});await editor.locator("h1").click();await editor.press("End");await sess.page.keyboard.insertText(afterMarker);await sess.page.keyboard.press("Control+s");await until("new build did not persist edit",30000,async()=>(await fs.readFile(note,"utf8")).includes(afterMarker));assert.equal((await fs.readFile(note,"utf8")).split(marker).length,2);
+ assert(result.requests.some(([m,p])=>m==="GET"&&p==="/"+filename));result.success=true;phase("passed");
+ }finally{
+ if(!result.success){const log=await fs.readFile(path.join(profile,"electron-startup.log"),"utf8").catch(()=>"");const selected=log.split(/\r?\n/).filter(l=>/updater:|app:before-quit|app:window-all-closed/.test(l)).slice(-24).map(l=>l.replace(/https?:\/\/\S+/gi,"[url]").slice(0,320));console.log("Auris app diagnostics",JSON.stringify(selected));
+ console.log("Process states",ps("Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like '*Auris*' -or $_.MainWindowTitle -like '*Auris*' } | Select ProcessName,Id,MainWindowTitle | ConvertTo-Json -Compress",exe));}
+ console.log(JSON.stringify(result));await fs.writeFile(path.join(out,"result.json"),JSON.stringify(result,null,2));server.closeAllConnections();server.close();
+ }
+}
+main().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)});
