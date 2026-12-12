@@ -1,0 +1,73 @@
+name: Auris 1.0.57 acceptance
+on:
+  push:
+    branches: [verify/auris-notes-v1.0.57]
+permissions:
+  contents: read
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  CANDIDATE: 9c38b5c0c80462844711cbef2e6c6abdfafaaf2f
+  CANDIDATE_TREE: fba058815627e8a97229a125a753cd6b1d5e804b
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 9c38b5c0c80462844711cbef2e6c6abdfafaaf2f
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: test "$(git rev-parse HEAD)" = "$CANDIDATE" && test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+      - run: npm ci
+      - run: npm run quality:desktop-ipc && npm run lint && npm run typecheck && npm test
+  windows-installed:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 9c38b5c0c80462844711cbef2e6c6abdfafaaf2f
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Pin exact source tree
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE" && test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+      - run: npm ci
+      - run: npm run build
+      - run: npm run desktop:assemble:win
+      - name: Build non-publishing NSIS installer
+        run: npx --no-install electron-builder --win nsis --x64 --config.npmRebuild=false --publish never
+      - name: Install actual NSIS and exercise a 10000-note Vault
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = (Resolve-Path "release/Auris-1.0.57-win-x64.exe").Path
+          $dest = Join-Path $env:RUNNER_TEMP "auris-accept-install"
+          $process = Start-Process -FilePath $installer -ArgumentList @("/S", "/D=$dest") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS exited $($process.ExitCode)" }
+          $exe = Join-Path $dest "Auris.exe"
+          if (!(Test-Path $exe)) { throw "NSIS did not install expected executable at $exe" }
+          node "../harness/tests/electron/auris-installed-notes-gate.cjs" "$exe" "$installer" "../gate-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auris-windows-installed-notes-evidence
+          path: gate-evidence/
+          retention-days: 7
