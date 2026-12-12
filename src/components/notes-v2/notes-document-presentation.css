@@ -293,3 +293,10 @@
 .desktop-app-frame .notes-v2--minimal .notes-v2__editor-host .cm-line {
   padding-inline: 0;
 }
+
+/* An empty editor remains an empty Markdown file. The prompt is visual only. */
+.notes-v2__editor-host[data-empty-note-hint]:not(:focus-within) .ProseMirror > p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {
+  content: "输入你想说的" / "";
+  pointer-events: none;
+  color: var(--notes-text-muted, #85837b);
+}

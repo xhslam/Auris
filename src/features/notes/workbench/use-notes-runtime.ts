@@ -29,6 +29,8 @@ import { detectRuntime } from "@/platform/runtime";
 
 type RefreshSnapshotOptions = {
   changedPaths?: readonly string[];
+  structuralPaths?: readonly string[];
+  expectedRoot?: string | null;
   forceReload?: boolean;
   eagerPaths?: readonly string[];
   showLoading?: boolean;
@@ -148,6 +150,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
 
   const refreshSnapshot = useCallback(
     async (options?: RefreshSnapshotOptions) => {
+      if (options?.expectedRoot !== undefined && options.expectedRoot !== client.rootPath) return null;
       const showLoading = options?.showLoading ?? true;
       const reqId = ++activeRequestIdRef.current;
       if (showLoading) {
@@ -230,6 +233,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
         };
         return commitSnapshot(await vaultStore.refresh({
           changedPaths: beforeRoot === targetRoot ? options?.changedPaths : undefined,
+          structuralPaths: beforeRoot === targetRoot ? options?.structuralPaths : undefined,
           eagerPaths: beforeRoot === targetRoot ? options?.eagerPaths : undefined,
           // A full watcher signal for the previous root has no cached
           // metadata to invalidate in a different, freshly listed vault.
@@ -426,19 +430,27 @@ export function useNotesRuntime(prioritizeLastNote = true) {
 
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const pendingPaths = new Set<string>();
+    const structuralPaths = new Set<string>();
     let fullRefresh = false;
+    let pendingRoot: string | null = null;
     let directoryMetadataChanged = false;
 
     const unsubscribe = vaultStore.subscribeToExternalChanges((change) => {
+      if (!debounceTimer) pendingRoot = client.rootPath;
+      else if (client.rootPath !== pendingRoot) fullRefresh = true;
       if (!change || change.full) fullRefresh = true;
       directoryMetadataChanged ||= change?.directoryMetadataChanged === true;
+      change?.structuralPaths?.forEach((path) => structuralPaths.add(path));
       change?.paths.forEach((path) => pendingPaths.add(path));
       if (debounceTimer) return;
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
-        const paths = [...pendingPaths];
-        const full = fullRefresh;
+        const rootChanged = client.rootPath !== pendingRoot;
+        const paths = rootChanged ? [] : [...pendingPaths];
+        const full = fullRefresh || rootChanged;
         const metadataChanged = directoryMetadataChanged;
+        const exact = [...structuralPaths];
+        structuralPaths.clear();
         pendingPaths.clear();
         fullRefresh = false;
         directoryMetadataChanged = false;
@@ -447,7 +459,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
           return;
         }
         const result = await refreshSnapshot({
-          ...(full ? { eagerPaths: paths, forceReload: !!client.statEntry } : { changedPaths: paths }),
+          ...(full ? { eagerPaths: paths, forceReload: !!client.statEntry } : { changedPaths: paths, structuralPaths: exact }),
           showLoading: false,
         });
         if (metadataChanged || result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
@@ -460,7 +472,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
       }
       unsubscribe();
     };
-  }, [client.statEntry, refreshSnapshot, vaultStore]);
+  }, [client, refreshSnapshot, vaultStore]);
 
   useEffect(() => {
     const sentencebook = getBrowserSentencebookStorage();

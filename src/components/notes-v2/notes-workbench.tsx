@@ -15,7 +15,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { NotesImagePreview, isNotesImagePath } from "./notes-image-preview";
-import { NotesExplorer } from "./notes-explorer";
+import { NotesExplorer, type NotesExplorerHandle } from "./notes-explorer";
 import { NOTES_ROOT_NAVIGATE_EVENT, NOTES_FOLDER_NAVIGATE_EVENT } from "./notes-navigation";
 import { NotesBreadcrumbBar } from "@/components/notes-v2/notes-breadcrumb-bar";
 import {
@@ -99,6 +99,8 @@ const NotesEmbeddedBrowser = lazy(async () => ({
   default: (await import("./notes-embedded-browser")).NotesEmbeddedBrowser,
 }));
 
+type CreateResult = void | Promise<string | null | void>;
+
 export type NotesWorkbenchProps = {
   activePath: string | null;
   backlinks?: NoteDocument[];
@@ -126,9 +128,9 @@ export type NotesWorkbenchProps = {
   learningSnippets?: LearningSnippet[];
   onClosePath?: (path: string) => void;
   onCopyPath?: (path: string) => void;
-  onCreateNote?: () => void;
-  onCreateNoteInPath?: (folderPath: string) => void;
-  onCreateFolderInPath?: (parentPath: string) => void;
+  onCreateNote?: () => CreateResult;
+  onCreateNoteInPath?: (folderPath: string) => CreateResult;
+  onCreateFolderInPath?: (parentPath: string) => CreateResult;
   onMovePath?: (sourcePath: string, targetFolderPath: string) => void;
   onDeleteActiveNote?: () => void;
   onDeletePath?: (path: string, kind: "directory" | "file") => void;
@@ -294,6 +296,7 @@ export function NotesWorkbench({
   writeConflict = null,
 }: NotesWorkbenchProps) {
   const [explorerOpen, setExplorerOpen] = useState(true);
+  const explorerRef = useRef<NotesExplorerHandle>(null);
   useEffect(() => {
     const open = () => setExplorerOpen(true);
     window.addEventListener(NOTES_ROOT_NAVIGATE_EVENT, open);
@@ -959,6 +962,7 @@ export function NotesWorkbench({
         </button>
         <div className="notes-v2__minimal-workspace">
           {explorerOpen ? <NotesExplorer
+            key={directoryInfo?.vaultPath ?? "vault"} ref={explorerRef} documents={documents}
             activePath={imagePreviewPath ?? activePath} entries={entries} directoryInfo={directoryInfo}
             onOpenPath={onOpenPath} onCreateNoteInPath={onCreateNoteInPath}
             onCreateFolderInPath={onCreateFolderInPath} onDeletePath={onDeletePath}
@@ -1013,7 +1017,11 @@ export function NotesWorkbench({
                   directoryInfo={directoryInfo}
                   entries={entries}
                   onCopyPath={onCopyPath}
-                  onCreateNote={onCreateNote}
+                  onCreateNote={async () => {
+                    const explorer = explorerRef.current;
+                    const created = await onCreateNote?.();
+                    if (created) explorer?.revealCreated(created);
+                  }}
                   onCreateNoteInPath={onCreateNoteInPath}
                   onCreateFolderInPath={onCreateFolderInPath}
                   onDeletePath={onDeletePath}

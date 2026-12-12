@@ -17,7 +17,7 @@ const TITLE = "对数稳定判据的10道习题";
 const FULL_BODY = "Z = P − 2N\n\n" + Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 题：保留完整正文`).join("\n\n");
 const FULL_SOURCE = `# Old\n\n${FULL_BODY}`;
 
-function fixture(extraFiles: Array<[string, string]> = []) {
+function fixture(extraFiles: Array<[string, string]> = [], beforeIndex?: () => Promise<void>) {
   const files = new Map([[OLD_PATH, "# Old\n\n输入你想说的"], ...extraFiles]);
   const snapshot = (): VaultSnapshot => ({
     backlinks: {}, documents: [...files].map(([path, rawSource]) => createNoteDocument({ path, rawSource, mtime: null })),
@@ -50,7 +50,14 @@ function fixture(extraFiles: Array<[string, string]> = []) {
     const actions = useNotesActions({ ...docs, client, desktopBridge: null, desktopCommands: [],
       promptFn: vi.fn(async () => TITLE), confirmFn: vi.fn(async () => true), refreshSnapshot,
       setDirectoryInfo: vi.fn(), setErrorMessage, setWorkspace,
-      vaultStore: { getSnapshot: snapshot, rebuildIndex: vi.fn(async () => snapshot()) },
+      vaultStore: {
+        getSnapshot: snapshot, rebuildIndex: vi.fn(async () => snapshot()),
+        isFullyIndexed: () => !beforeIndex,
+        refresh: async (options) => {
+          if (options?.loadAll) await beforeIndex?.();
+          return snapshot();
+        },
+      },
     });
     return { ...docs, ...actions, workspace };
   });
@@ -79,6 +86,57 @@ describe("rename preserves unsaved documents", () => {
     expect(files.has(NEXT_PATH)).toBe(false);
     expect(result.current.activeDocument?.rawSource).toBe(FULL_SOURCE);
     expect(result.current.dirtyPaths[OLD_PATH]).toBe(true);
+  });
+
+  it("cancels stale automatic filename sync if the title changes during indexing", async () => {
+    const first = "# First\n\nBody";
+    const latest = "# 第二版\n\n最新正文";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { result, client, files } = fixture([[OLD_PATH, first]], () => gate);
+    let rename!: Promise<boolean>;
+    act(() => {
+      rename = result.current.handleRenameNoteToTitle(OLD_PATH, "First", { before: "", after: first });
+    });
+    act(() => result.current.handleDocumentChange(OLD_PATH, latest));
+    await act(async () => { release(); expect(await rename).toBe(false); });
+    expect(client.renameEntry).not.toHaveBeenCalled();
+    expect(files.get(OLD_PATH)).toBe(latest);
+    expect(result.current.activeDocument?.rawSource).toBe(latest);
+  });
+
+  it("carries a new title typed during an automatic move to the new draft without rewriting it", async () => {
+    const first = "# First\n\nBody";
+    const latest = "# 第二版\n\n最新正文";
+    const { result, client, files } = fixture([[OLD_PATH, first], ["review.md", "[[study-note-202]]"]]);
+    const onMoved = vi.fn();
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const originalRename = vi.mocked(client.renameEntry).getMockImplementation()!;
+    vi.mocked(client.renameEntry).mockImplementationOnce(async (...args) => {
+      await originalRename(...args);
+      entered();
+      await new Promise<void>((resolve) => { release = resolve; });
+    });
+    let rename!: Promise<boolean>;
+    await act(async () => {
+      rename = result.current.handleRenameNoteToTitle(OLD_PATH, "First", { before: "", after: first, onMoved });
+      await started;
+    });
+    act(() => result.current.handleDocumentChange(OLD_PATH, latest));
+    await act(async () => { release(); expect(await rename).toBe(true); });
+    expect(result.current.activeDocument?.path).toBe("first.md");
+    expect(result.current.activeDocument?.rawSource).toBe(latest);
+    expect(result.current.dirtyPaths["first.md"]).toBe(true);
+    expect(await listNotesRecoveryDrafts("C:/vault")).toEqual([
+      expect.objectContaining({ path: "first.md", rawSource: latest }),
+    ]);
+    expect(onMoved).toHaveBeenCalledWith("first.md");
+    expect(files.get("review.md")).toBe("[[first]]");
+    await act(async () => { await result.current.handleSaveDocument("first.md"); });
+    expect(files.get("first.md")).toBe(latest);
+    expect(files.has(OLD_PATH)).toBe(false);
   });
 
   it("moves edits made during a delayed rename to the new path", async () => {

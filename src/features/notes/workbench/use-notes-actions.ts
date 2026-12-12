@@ -1,11 +1,10 @@
 "use client";
 
-import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
+import { startTransition, useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
-import { NEW_NOTE_BODY_PLACEHOLDER } from "@/features/notes/documents/note-editing-source";
 import { buildMoveEntryPlan } from "@/features/notes/documents/move-entry-plan";
-import { buildRenameNotePlan, slugifyNoteFileName } from "@/features/notes/documents/rename-note-plan";
+import { buildRenameNotePlan } from "@/features/notes/documents/rename-note-plan";
 import { safeWriteVaultFile } from "@/features/notes/vault/vault-safe-write";
 import { recordNotesHistoryVersion } from "@/features/notes/persistence/notes-recovery-store";
 import {
@@ -13,6 +12,7 @@ import {
   planWikiLinkNavigation,
 } from "@/features/notes/documents/wiki-link-navigation";
 import type { NotesDirectoryInfo } from "@/features/notes/note-types";
+import { getEditedFilenameTitle } from "@/features/notes/workbench/notes-filename-title";
 import type { NotesRuntimeClient } from "@/features/notes/workbench/use-notes-runtime";
 import {
   openWorkspacePath,
@@ -20,7 +20,6 @@ import {
   renameWorkspacePath,
 } from "@/features/notes/workspace/workspace-store";
 import {
-  forgetSaveTarget,
   invalidateSaveTarget,
 } from "@/features/notes/persistence/save-target-claim";
 import type { NotesWorkspaceState } from "@/features/notes/workspace/workspace-types";
@@ -30,12 +29,19 @@ import {
   getVaultEntryDisplayKind,
   getVaultFileName,
   getVaultParentPath,
+  isHiddenVaultPath,
   normalizeVaultPath,
 } from "@/features/notes/vault/vault-path";
 import type { DesktopBridge, DesktopCommandRecord } from "@/platform/desktop/desktop-bridge";
 
 type RefreshSnapshot = (
-  options?: { eagerPaths?: readonly string[]; showLoading?: boolean },
+  options?: {
+    changedPaths?: readonly string[];
+    structuralPaths?: readonly string[];
+    expectedRoot?: string | null;
+    eagerPaths?: readonly string[];
+    showLoading?: boolean;
+  },
 ) => Promise<VaultSnapshot | null>;
 
 type VaultStoreLike = {
@@ -52,12 +58,10 @@ type VaultStoreLike = {
 
 type UseNotesActionsInput = {
   activeDocument: NoteDocument | null;
-  clearLocalDocumentState: (paths: string[]) => void;
-  clearPendingDerivation: (path: string) => void;
-  clearPendingSave: (path: string) => void;
+  runDocumentDeletion: (path: string, kind: "directory" | "file", remove: () => Promise<void>) => Promise<string[] | null>;
   runDocumentMutation: (paths: string[], run: () => Promise<boolean>) => Promise<boolean>;
   reconcileDocumentRename: (input: {
-    path: string; nextPath: string; nextTitle?: string; documents: NoteDocument[];
+    path: string; nextPath: string; nextTitle?: string; preserveTitle?: boolean; documents: NoteDocument[];
     persistedSources: Map<string, string>;
   }) => Promise<void>;
   client: NotesRuntimeClient;
@@ -77,8 +81,17 @@ type UseNotesActionsInput = {
   vaultStore: VaultStoreLike;
 };
 
-function buildNewNoteSource() {
-  return `${NEW_NOTE_BODY_PLACEHOLDER}\n`;
+function isTaken(error: unknown) {
+  return error instanceof Error && (
+    ("code" in error && error.code === "EEXIST") || /\bEEXIST\b/.test(error.message)
+  );
+}
+
+function isVisibleFolderName(name: string, path: string) {
+  return !name.startsWith(".") && !name.endsWith(".") &&
+    !/[<>:"/\\|?*]/.test(name) && ![...name].some((character) => character.charCodeAt(0) < 32) &&
+    !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) &&
+    !isHiddenVaultPath(path);
 }
 
 function getCopyPath(path: string, existingPaths: string[]) {
@@ -101,9 +114,7 @@ function getCopyPath(path: string, existingPaths: string[]) {
 export function useNotesActions(input: UseNotesActionsInput) {
   const {
     activeDocument,
-    clearLocalDocumentState,
-    clearPendingDerivation,
-    clearPendingSave,
+    runDocumentDeletion,
     runDocumentMutation,
     reconcileDocumentRename,
     client,
@@ -119,77 +130,114 @@ export function useNotesActions(input: UseNotesActionsInput) {
     vaultStore,
   } = input;
   const renderedRoot = client.rootPath;
+  const fallbackCreateReservations = useRef(new Set<string>());
   const [lastRunCommandTitle, setLastRunCommandTitle] = useState<string | null>(null);
 
-  // ── Create note in a specific folder ──────────────────────────────────────
+  const refreshCreated = useCallback(async (path: string, root: string | null, open: boolean, createdParents: readonly string[] = []) => {
+    if (client.rootPath !== root) return false;
+    const snapshot = await refreshSnapshot({
+      changedPaths: [...createdParents, path],
+      structuralPaths: [...createdParents, path],
+      eagerPaths: open ? [path] : undefined,
+      expectedRoot: root,
+      showLoading: false,
+    });
+    return client.rootPath === root && snapshot?.rootPath === root &&
+      snapshot.entries.some((entry) => entry.path === path);
+  }, [client, refreshSnapshot]);
+
+  // Write first and publish the committed path, without replacing the editor
+  // with a loading screen. The native exclusive write owns collision checks.
   const handleCreateNoteInPath = useCallback(async (folderPath: string) => {
-    // The document collection is intentionally lazy. Collision checks must use
-    // the complete entry listing so unopened notes cannot be overwritten.
-    const existingPaths = new Set(
-      vaultStore
-        .getSnapshot()
-        .entries.filter((entry) => entry.kind === "file")
-        .map((entry) => entry.path.toLowerCase()),
-    );
-    const buildPath = (fileName: string) =>
-      folderPath ? `${folderPath}/${fileName}.md` : `${fileName}.md`;
-
-    let counter = existingPaths.size + 1;
-    let baseTitle = `Study Note ${counter}`;
-    let nextPath = buildPath(slugifyNoteFileName(baseTitle));
-
-    while (existingPaths.has(nextPath.toLowerCase())) {
-      counter += 1;
-      baseTitle = `Study Note ${counter}`;
-      nextPath = buildPath(slugifyNoteFileName(baseTitle));
-    }
-
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return null;
+    const scopedRoot = client.rootScopedIo ? root ?? undefined : undefined;
+    const entries = vaultStore.getSnapshot().entries;
+    // Compatibility only for clients without native exclusive create. The
+    // desktop path no longer walks every existing note to choose a name.
+    let occupied = client.createFile ? null : new Set(entries.map((entry) => entry.path.toLowerCase()));
+    let number = (occupied?.size ?? entries.length) + 1;
     try {
-      if (folderPath) await client.createDirectory(folderPath);
-      await client.writeFile(nextPath, buildNewNoteSource());
-      await refreshSnapshot({ eagerPaths: [nextPath] });
-      setWorkspace((current) => openWorkspacePath(current, nextPath));
+      for (let attempts = 0; attempts < 100; number++) {
+        if (client.rootPath !== root) return null;
+        const name = `study-note-${number}.md`;
+        const path = folderPath ? `${folderPath}/${name}` : name;
+        if (occupied?.has(path.toLowerCase())) continue;
+        let createdParents: readonly string[] = [];
+        const reservation = JSON.stringify([root, path.toLowerCase()]);
+        if (!client.createFile) {
+          if (fallbackCreateReservations.current.has(reservation)) continue;
+          fallbackCreateReservations.current.add(reservation);
+        }
+        try {
+          attempts += 1;
+          if (client.createFile) {
+            createdParents = await client.createFile(path, "", scopedRoot);
+          } else {
+            if (folderPath) await client.createDirectory(folderPath, scopedRoot);
+            if (client.rootPath !== root) return null;
+            // The reference browser backend has no exclusive FS API.
+            if (await client.readFile(path, scopedRoot) !== null) continue;
+            if (client.rootPath !== root) return null;
+            await client.writeFile(path, "", scopedRoot);
+          }
+        } catch (error) {
+          if (isTaken(error)) {
+            occupied ??= new Set(vaultStore.getSnapshot().entries.map((entry) => entry.path.toLowerCase()));
+            occupied.add(path.toLowerCase());
+            continue;
+          }
+          throw error;
+        } finally {
+          if (!client.createFile) fallbackCreateReservations.current.delete(reservation);
+        }
+        if (!(await refreshCreated(path, root, true, createdParents))) return null;
+        setWorkspace((current) => openWorkspacePath(current, path));
+        setErrorMessage(null);
+        return path;
+      }
+      throw new Error("找不到可用的笔记名称，请刷新后重试。");
     } catch (error) {
-      setErrorMessage(
+      if (client.rootPath === root) setErrorMessage(
         error instanceof Error ? error.message : NOTES_UI_COPY.errors.createNote,
       );
+      return null;
     }
-  }, [client, refreshSnapshot, setErrorMessage, setWorkspace, vaultStore]);
+  }, [client, refreshCreated, renderedRoot, setErrorMessage, setWorkspace, vaultStore]);
 
   // ── + button: create in active document's folder, Inbox as fallback ──────
   const handleCreateNote = useCallback(async () => {
     const folderPath = activeDocument
       ? getVaultParentPath(activeDocument.path)
       : "Inbox";
-    await handleCreateNoteInPath(folderPath);
+    return handleCreateNoteInPath(folderPath);
   }, [activeDocument, handleCreateNoteInPath]);
 
-  // Materialise a "create" wiki-link plan on disk (parent dir + note file +
-  // refresh). Returns whether the note was written, so callers can decide
-  // whether to navigate to it. Shared by the open and ensure handlers.
-  const createWikiLinkNote = useCallback(
-    async (path: string, title: string) => {
-      try {
-        const parentPath = getVaultParentPath(path);
-
-        if (parentPath) {
-          await client.createDirectory(parentPath);
-        }
-
-        await client.writeFile(path, buildWikiLinkNoteSource(title));
-        await refreshSnapshot({ eagerPaths: [path] });
-        return true;
-      } catch (error) {
-        setErrorMessage(
-          error instanceof Error
-            ? error.message
-            : NOTES_UI_COPY.errors.createNote,
-        );
-        return false;
+  // Use the same exclusive, root-scoped disk creation for a missing wiki target.
+  const createWikiLinkNote = useCallback(async (path: string, title: string) => {
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return false;
+    const expectedRoot = client.rootScopedIo ? root ?? undefined : undefined;
+    try {
+      const content = buildWikiLinkNoteSource(title);
+      let parents: readonly string[] = [];
+      if (client.createFile) {
+        parents = await client.createFile(path, content, expectedRoot);
+      } else {
+        const parent = getVaultParentPath(path);
+        if (parent) await client.createDirectory(parent, expectedRoot);
+        if (client.rootPath !== root || await client.readFile(path, expectedRoot) !== null) return false;
+        if (client.rootPath !== root) return false;
+        await client.writeFile(path, content, expectedRoot);
       }
-    },
-    [client, refreshSnapshot, setErrorMessage],
-  );
+      return refreshCreated(path, root, true, parents);
+    } catch (error) {
+      if (client.rootPath === root) setErrorMessage(isTaken(error)
+        ? "这个链接目标刚刚已被创建，请重新打开链接。"
+        : error instanceof Error ? error.message : NOTES_UI_COPY.errors.createNote);
+      return false;
+    }
+  }, [client, refreshCreated, renderedRoot, setErrorMessage]);
 
   const syncVault = useCallback(
     async (options?: { eagerPaths?: readonly string[]; loadAll?: boolean }) => {
@@ -261,7 +309,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
     async (target: string, sourcePath?: string) => {
       const plan = await resolveNavigationPlan(target, sourcePath);
 
-      if (!plan) {
+      if (!plan || client.rootPath !== renderedRoot) {
         return;
       }
 
@@ -272,9 +320,9 @@ export function useNotesActions(input: UseNotesActionsInput) {
         return;
       }
 
-      setWorkspace((current) => openWorkspacePath(current, plan.path));
+      if (client.rootPath === renderedRoot) setWorkspace((current) => openWorkspacePath(current, plan.path));
     },
-    [createWikiLinkNote, resolveNavigationPlan, setWorkspace],
+    [client, createWikiLinkNote, renderedRoot, resolveNavigationPlan, setWorkspace],
   );
 
   // ── Ensure a wiki-link target note exists (create, but do NOT navigate) ──
@@ -292,29 +340,47 @@ export function useNotesActions(input: UseNotesActionsInput) {
     [createWikiLinkNote, resolveNavigationPlan],
   );
 
-  // ── Create folder via prompt ──────────────────────────────────────────────
+  // ── Create one visible folder, without disturbing the active note ──────
   const handleCreateFolderInPath = useCallback(async (parentPath: string) => {
-    const name = (await promptFn("文件夹名称", "", "如：Inbox / 语法笔记"))?.trim();
-    if (!name) return;
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return null;
+    const name = (await promptFn("文件夹名称", "", "如：语法笔记"))?.trim();
+    if (!name || client.rootPath !== root) return null;
 
     const folderPath = parentPath ? `${parentPath}/${name}` : name;
-
-    try {
-      await client.createDirectory(folderPath);
-      await refreshSnapshot();
-    } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Failed to create folder",
-      );
+    if (!isVisibleFolderName(name, folderPath)) {
+      setErrorMessage("请输入一个可显示的文件夹名称，不要使用路径或系统保留名称。");
+      return null;
     }
-  }, [client, promptFn, refreshSnapshot, setErrorMessage]);
+    try {
+      if (vaultStore.getSnapshot().entries.some((entry) =>
+        entry.path.toLowerCase() === folderPath.toLowerCase())) {
+        setErrorMessage("该位置已有同名文件或文件夹。");
+        return null;
+      }
+      await client.createDirectory(folderPath, client.rootScopedIo ? root ?? undefined : undefined, true);
+      if (!(await refreshCreated(folderPath, root, false))) return null;
+      setErrorMessage(null);
+      return folderPath;
+    } catch (error) {
+      if (client.rootPath === root) setErrorMessage(isTaken(error)
+        ? "该位置已有同名文件或文件夹。"
+        : error instanceof Error ? error.message : "无法创建文件夹。");
+      return null;
+    }
+  }, [client, promptFn, refreshCreated, renderedRoot, setErrorMessage, vaultStore]);
 
   // ── Rename a markdown note's file to match a title (wiki-link aware) ───────
   // Shared by the manual rename prompt and the automatic title→filename sync.
   // Returns true when the file was actually moved on disk. Refuses to clobber a
   // different existing note, and rewrites every wiki link that pointed at it.
   const handleRenameNoteToTitle = useCallback(
-    async (path: string, nextTitle: string): Promise<boolean> => {
+    async (
+      path: string,
+      nextTitle: string,
+      autoEdit?: { before: string; after: string; onMoved?: (nextPath: string) => void },
+    ): Promise<boolean> => {
+      const preserveTitle = autoEdit !== undefined;
       const root = renderedRoot;
       const expectedRoot = client.rootScopedIo ? root ?? undefined : undefined;
       const requireRoot = () => {
@@ -343,7 +409,7 @@ export function useNotesActions(input: UseNotesActionsInput) {
         const previewDocuments = vaultStore.getSnapshot().documents.length > 0
           ? vaultStore.getSnapshot().documents
           : documents;
-        const preview = buildRenameNotePlan(previewDocuments, { path, nextTitle });
+        const preview = buildRenameNotePlan(previewDocuments, { path, nextTitle, preserveTitle });
         const snapshot = vaultStore.getSnapshot();
         if (
           preview.nextPath !== path &&
@@ -372,7 +438,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
           const allDocuments = syncedSnapshot.documents;
           const original = allDocuments.find((doc) => doc.path === path);
           if (!original) throw new Error("原文件已不存在，已保留草稿，请先保存或恢复笔记。");
-          const plan = buildRenameNotePlan(allDocuments, { nextTitle, path });
+          // Indexing and draining saves can take longer than the next edit.
+          // Do not let a timer for A move a note now titled B or restore A.
+          if (autoEdit && getEditedFilenameTitle(path, autoEdit.before, autoEdit.after, original.rawSource) !== nextTitle) {
+            return false;
+          }
+          const plan = buildRenameNotePlan(allDocuments, { nextTitle, path, preserveTitle });
           if (
             plan.nextPath !== path &&
             (allDocuments.some(
@@ -443,7 +514,9 @@ export function useNotesActions(input: UseNotesActionsInput) {
                 nextTitle,
                 path,
                 persistedSources,
+                preserveTitle,
               });
+              if (moved) autoEdit?.onMoved?.(plan.nextPath);
               setWorkspace((current) =>
                 renameWorkspacePath(current, path, plan.nextPath),
               );
@@ -697,57 +770,55 @@ export function useNotesActions(input: UseNotesActionsInput) {
     path: string,
     kind: "directory" | "file",
   ) => {
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return;
     const label = kind === "directory" ? `文件夹 "${path}"` : `"${path}"`;
-    const confirmed = await confirmFn(`将 ${label} 移到 Auris 回收站？`, "删除");
-    if (!confirmed) return;
-
-    const displayKind = kind === "file" ? getVaultEntryDisplayKind(path) : null;
-    const isEditableFile =
-      displayKind === "markdown" ||
-      displayKind === "structured-data" ||
-      displayKind === "text";
+    const message = client.restoreLastDeletedEntry
+      ? `将 ${label} 移到 Auris 回收站？`
+      : `确定删除 ${label}？此操作无法撤销。`;
+    if (!(await confirmFn(message, "删除")) || client.rootPath !== root) return;
 
     try {
-      if (isEditableFile) {
-        clearPendingSave(path);
-        clearPendingDerivation(path);
-        clearLocalDocumentState([path]);
-        invalidateSaveTarget(path);
-        forgetSaveTarget(path);
-      }
-
-      await client.deleteEntry(path);
-      const nextSnapshot = await refreshSnapshot({ showLoading: false });
-      const fallbackSnapshot = nextSnapshot ?? vaultStore.getSnapshot();
-
-      setWorkspace((current) => {
-        const nextWorkspace = removeWorkspacePath(current, path);
-        const fallbackPath = fallbackSnapshot.documents[0]?.path ?? null;
-
-        if (nextWorkspace.activePath || !fallbackPath) {
-          return nextWorkspace;
-        }
-
-        return openWorkspacePath(nextWorkspace, fallbackPath);
+      const retained = await runDocumentDeletion(path, kind, async () => {
+        if (client.rootScopedIo && root !== null) await client.deleteEntry(path, root);
+        else await client.deleteEntry(path);
+        if (client.rootPath !== root) return;
+        await refreshSnapshot({
+          changedPaths: [path],
+          structuralPaths: [path],
+          expectedRoot: root,
+          showLoading: false,
+        }).catch((error) => {
+          // Trash has already committed. Do not leave the old editor open if
+          // refreshing its view failed; the next watcher signal can reconcile.
+          if (client.rootPath === root) {
+            setErrorMessage(error instanceof Error ? error.message : NOTES_UI_COPY.errors.loadVault);
+          }
+        });
       });
-
-      setErrorMessage(null);
+      if (retained === null || client.rootPath !== root) return;
+      const snapshot = vaultStore.getSnapshot();
+      if (snapshot.rootPath !== root) return;
+      const outside = (candidate: string) => candidate !== path && !candidate.startsWith(`${path}/`);
+      const fallback = snapshot.documents.find((doc) => outside(doc.path))?.path ??
+        snapshot.entries.find((entry) => entry.kind === "file" && outside(entry.path) &&
+          getVaultEntryDisplayKind(entry.path) === "markdown")?.path;
+      // Publish the tab change with the refreshed tree. Otherwise the empty
+      // workspace effect can reopen the just-deleted last document.
+      startTransition(() => setWorkspace((current) => {
+        let next = removeWorkspacePath(current, path);
+        for (const draft of retained) next = openWorkspacePath(next, draft);
+        return next.activePath || !fallback ? next : openWorkspacePath(next, fallback);
+      }));
+      if (retained.length) {
+        setErrorMessage("删除期间又有输入，已保留未保存的草稿。请先复制内容或恢复原笔记。");
+      }
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : NOTES_UI_COPY.errors.deleteNote,
-      );
+      if (client.rootPath === root) {
+        setErrorMessage(error instanceof Error ? error.message : NOTES_UI_COPY.errors.deleteNote);
+      }
     }
-  }, [
-    clearLocalDocumentState,
-    clearPendingDerivation,
-    clearPendingSave,
-    client,
-    confirmFn,
-    refreshSnapshot,
-    setErrorMessage,
-    setWorkspace,
-    vaultStore,
-  ]);
+  }, [client, confirmFn, refreshSnapshot, renderedRoot, runDocumentDeletion, setErrorMessage, setWorkspace, vaultStore]);
 
   // ── Convenience wrappers for the active document ──────────────────────────
   const handleRenameActiveNote = useCallback(async () => {

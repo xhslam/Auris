@@ -1729,11 +1729,13 @@ function emitVaultChanged(change) {
   mainWindow.webContents.send("shadowing:vault:changed", change);
 }
 
-function scheduleVaultChanged(relativePath, directoryMetadataOnly = false) {
-  pendingVaultChange ??= { paths: new Set(), full: false, directoryMetadataChanged: false };
+function scheduleVaultChanged(relativePath, directoryMetadataOnly = false, structural = false) {
+  pendingVaultChange ??= { paths: new Set(), structuralPaths: new Set(), full: false, directoryMetadataChanged: false };
   if (directoryMetadataOnly) pendingVaultChange.directoryMetadataChanged = true;
-  else if (relativePath) pendingVaultChange.paths.add(relativePath);
-  else pendingVaultChange.full = true;
+  else if (relativePath) {
+    pendingVaultChange.paths.add(relativePath);
+    if (structural) pendingVaultChange.structuralPaths.add(relativePath);
+  } else pendingVaultChange.full = true;
 
   if (pendingVaultChangeSignal) return; // Bound delivery latency during continuous edits.
 
@@ -1743,6 +1745,7 @@ function scheduleVaultChanged(relativePath, directoryMetadataOnly = false) {
     pendingVaultChange = null;
     emitVaultChanged({
       paths: [...change.paths],
+      ...(change.structuralPaths.size ? { structuralPaths: [...change.structuralPaths] } : {}),
       full: change.full,
       ...(change.directoryMetadataChanged ? { directoryMetadataChanged: true } : {}),
     });
@@ -2855,6 +2858,78 @@ function serializeVaultMutation(operation) {
   return next;
 }
 
+function trackVaultTemporaryPath(temporaryPath) {
+  vaultWriteTemps.add(temporaryPath);
+  return () => setTimeout(() => vaultWriteTemps.delete(temporaryPath), 2_000).unref();
+}
+
+function notifyVaultStructure(vaultPath, relativePaths) {
+  // Never forward the old root's late completion into the new root's watcher.
+  if (desktopConfig.vaultPath !== vaultPath || (watchedVaultRoot && watchedVaultRoot !== vaultPath)) return;
+  for (const relativePath of relativePaths) scheduleVaultChanged(relativePath, false, true);
+}
+
+// Recursive mkdir returns the first directory actually created, or undefined.
+// Only these paths are safe to insert as empty without reading a whole subtree.
+async function ensureVaultDirectories(vaultPath, directory) {
+  if (directory === path.resolve(vaultPath)) return [];
+  const first = await fs.mkdir(directory, { recursive: true });
+  if (!first) return [];
+  const parts = path.relative(vaultPath, directory).split(path.sep);
+  const start = path.relative(vaultPath, first).split(path.sep).length;
+  const created = [];
+  for (let depth = start; depth <= parts.length; depth++) {
+    created.push(parts.slice(0, depth).join("/"));
+  }
+  notifyVaultStructure(vaultPath, created);
+  return created;
+}
+
+function assertActiveVaultRoot(vaultPath) {
+  if (desktopConfig.vaultPath !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
+}
+
+async function createVaultNoteExclusive(target, content) {
+  if (typeof content !== "string") throw new TypeError("Expected note text.");
+  const directory = path.dirname(target.absoluteTarget);
+  assertActiveVaultRoot(target.vaultPath);
+  const parents = await ensureVaultDirectories(target.vaultPath, directory);
+  assertActiveVaultRoot(target.vaultPath);
+  if (!content) {
+    // The common blank note needs no staging or rename.
+    await fs.writeFile(target.absoluteTarget, "", { flag: "wx" });
+  } else {
+    // Publish a complete non-empty note without a check-then-rename overwrite.
+    const temporary = path.join(directory, ".auris-new-" + crypto.randomBytes(16).toString("hex"));
+    const release = trackVaultTemporaryPath(temporary);
+    let handle;
+    try {
+      handle = await fs.open(temporary, "wx");
+      try {
+        await handle.writeFile(content, "utf8");
+      } finally {
+        await handle.close();
+      }
+      assertActiveVaultRoot(target.vaultPath);
+      try {
+        await fs.link(temporary, target.absoluteTarget);
+      } catch (error) {
+        // FAT/exFAT and some network mounts do not support hard links.
+        // Keep exclusive create on these volumes rather than using rename
+        // or rejecting wiki-target creation outright.
+        if (!["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV"].includes(error?.code)) throw error;
+        assertActiveVaultRoot(target.vaultPath);
+        await fs.writeFile(target.absoluteTarget, content, { encoding: "utf8", flag: "wx" });
+      }
+    } finally {
+      if (handle) await fs.unlink(temporary).catch(() => undefined);
+      release();
+    }
+  }
+  notifyVaultStructure(target.vaultPath, [target.safeRelativePath]);
+  return parents;
+}
+
 async function getVaultFileOperations(expectedRoot) {
   const vaultPath = await getVaultPath();
   if (expectedRoot !== undefined && expectedRoot !== vaultPath) throw new Error("VAULT_ROOT_CHANGED");
@@ -2864,6 +2939,7 @@ async function getVaultFileOperations(expectedRoot) {
   return {
     operations: createVaultFileOperations({
       trashRoot: getNotesTrashDirectory(),
+      trackTemporaryPath: trackVaultTemporaryPath,
       vaultRoot: vaultPath,
     }),
     vaultPath,
@@ -4830,18 +4906,37 @@ function registerDesktopHandlers() {
       : { namesOnly: metadata === "names-only" }) : [];
   });
 
-  ipcMain.handle("shadowing:vault:stat-file", async (event, relativePath, expectedRoot) => {
+  ipcMain.handle("shadowing:vault:stat-file", async (event, relativePath, expectedRoot, inspectDirectory) => {
     requireTrustedMainEvent(event);
-    const target = await resolveVaultTarget(relativePath);
+    const target = await resolveVaultTarget(relativePath, expectedRoot);
     if (target.vaultPath !== expectedRoot) return null;
-    const metadata = await fs.stat(target.absoluteTarget).catch(() => null);
-    if (!metadata?.isFile()) return null;
+    const metadata = await fs.stat(target.absoluteTarget).catch((error) => {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
+      throw error; // An inaccessible file is not proof of deletion.
+    });
+    if (!metadata) return null;
+    if (!metadata.isFile() && !metadata.isDirectory()) throw new Error("Unsupported vault entry.");
+    let directoryChildren;
+    if (inspectDirectory === true && metadata.isDirectory()) {
+      const directory = await fs.opendir(target.absoluteTarget);
+      directoryChildren = [];
+      // Local creates normally have zero or one child here. A wider or
+      // otherwise uncertain subtree goes through the existing full reconcile.
+      for await (const child of directory) {
+        if (directoryChildren.length >= 16) {
+          directoryChildren = null;
+          break;
+        }
+        directoryChildren.push(child.name);
+      }
+    }
     return {
       absolutePath: target.absoluteTarget,
       fileName: path.basename(target.absoluteTarget),
-      mtime: metadata.mtime.toISOString(),
       relativePath: target.safeRelativePath,
-      size: metadata.size,
+      ...(metadata.isDirectory()
+        ? { isDirectory: true, ...(directoryChildren !== undefined ? { directoryChildren } : {}) }
+        : { mtime: metadata.mtime.toISOString(), size: metadata.size }),
     };
   });
 
@@ -4876,12 +4971,25 @@ function registerDesktopHandlers() {
     return setVaultRoot(rootPath);
   });
 
-  ipcMain.handle("shadowing:vault:create-directory", async (event, relativePath) => {
+  ipcMain.handle("shadowing:vault:create-directory", async (event, relativePath, expectedRoot = desktopConfig.vaultPath, exclusive) => {
     requireTrustedMainEvent(event);
-    const target = await resolveVaultTarget(relativePath);
     return serializeVaultMutation(async () => {
-      await fs.mkdir(target.absoluteTarget, { recursive: true });
-      scheduleVaultChanged();
+      const target = await resolveVaultTarget(relativePath, expectedRoot);
+      assertActiveVaultRoot(target.vaultPath);
+      if (exclusive === true) {
+        await fs.mkdir(target.absoluteTarget);
+        notifyVaultStructure(target.vaultPath, [target.safeRelativePath]);
+      } else {
+        await ensureVaultDirectories(target.vaultPath, target.absoluteTarget);
+      }
+    });
+  });
+
+  ipcMain.handle("shadowing:vault:create-file", async (event, relativePath, content, expectedRoot = desktopConfig.vaultPath) => {
+    requireTrustedMainEvent(event);
+    return serializeVaultMutation(async () => {
+      const target = await resolveVaultTarget(relativePath, expectedRoot);
+      return createVaultNoteExclusive(target, content);
     });
   });
 
@@ -4893,12 +5001,17 @@ function registerDesktopHandlers() {
       : null;
   });
 
-  ipcMain.handle("shadowing:vault:remove-file", async (event, relativePath) => {
+  ipcMain.handle("shadowing:vault:remove-file", async (event, relativePath, expectedRoot = desktopConfig.vaultPath) => {
     requireTrustedMainEvent(event);
-    const { operations } = await getVaultFileOperations();
+    const safePath = assertRelativePath(relativePath);
+    if (safePath.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new Error("A specific file or folder is required.");
+    }
     return serializeVaultMutation(async () => {
-      await operations.trash(relativePath);
-      scheduleVaultChanged();
+      const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
+      assertActiveVaultRoot(vaultPath);
+      await operations.trash(safePath);
+      notifyVaultStructure(vaultPath, [safePath]);
     });
   });
 

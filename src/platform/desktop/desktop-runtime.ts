@@ -171,6 +171,8 @@ export function isDesktopBridge(value: unknown): value is DesktopBridge {
       (!bridge.vault.pickFile || isFunction(bridge.vault.pickFile)) &&
       isFunction(bridge.vault.readFile) &&
       (!bridge.vault.createDirectory || isFunction(bridge.vault.createDirectory)) &&
+      (!bridge.vault.createFile || isFunction(bridge.vault.createFile)) &&
+      (!bridge.vault.statFile || isFunction(bridge.vault.statFile)) &&
       (!bridge.vault.moveFile || isFunction(bridge.vault.moveFile)) &&
       (!bridge.vault.renameFile || isFunction(bridge.vault.renameFile)) &&
       isFunction(bridge.vault.removeFile) &&

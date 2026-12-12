@@ -798,12 +798,12 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
             onCopyPath={workbench.handleCopyPath}
             onCreateNote={() => {
               setActiveExternalFileId(null);
-              void workbench.handleCreateNote();
+              return workbench.handleCreateNote();
             }}
             onOpenFile={handleOpenFile}
             onCreateNoteInPath={(folderPath) => {
               setActiveExternalFileId(null);
-              void workbench.handleCreateNoteInPath(folderPath);
+              return workbench.handleCreateNoteInPath(folderPath);
             }}
             onCreateFolderInPath={workbench.handleCreateFolderInPath}
             onDeleteActiveNote={handleExternalDeleteActiveNote}

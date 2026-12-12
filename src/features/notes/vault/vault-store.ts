@@ -13,6 +13,7 @@ import {
 } from "@/features/notes/vault/map-with-concurrency";
 import { sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
 import {
+  getVaultParentPath,
   isHiddenVaultPath,
   normalizeVaultPath,
 } from "@/features/notes/vault/vault-path";
@@ -33,6 +34,7 @@ export type VaultStoreOptions = {
 export type VaultRefreshOptions = {
   eagerPaths?: readonly string[];
   changedPaths?: readonly string[];
+  structuralPaths?: readonly string[];
   loadAll?: boolean;
   forceReload?: boolean;
   onInitialListing?: (snapshot: VaultSnapshot) => void;
@@ -63,6 +65,7 @@ type Deferred<T> = {
 type PendingRefreshRequest = {
   eagerPaths: Set<string>;
   changedPaths: Set<string> | null;
+  structuralPaths: Set<string>;
   loadAll: boolean;
   forceReload: boolean;
   initialListingObservers: NonNullable<VaultRefreshOptions["onInitialListing"]>[];
@@ -412,9 +415,119 @@ export function createVaultStore(
     return snapshot;
   }
 
+  // Reconcile confirmed local create/trash operations inside the ordinary
+  // refresh queue. Unclassified changes still go through the authoritative
+  // listing rather than treating an externally renamed directory as empty.
+  async function refreshStructuralEntries(
+    paths: readonly string[],
+    exactPaths: readonly string[],
+    eagerPaths: readonly string[],
+  ): Promise<VaultSnapshot | null> {
+    const statEntry = client.statEntry;
+    if (!statEntry || snapshot.generatedAt === UNLISTED_AT) return null;
+    const root = snapshot.rootPath;
+    const exact = new Set(exactPaths.map(normalizeVaultPath));
+    const changed = [...new Set(paths.map(normalizeVaultPath))].filter((path) => !isHiddenVaultPath(path));
+    const eager = new Set(eagerPaths.map(normalizeVaultPath));
+    const fetched = await mapWithConcurrency(changed, VAULT_READ_CONCURRENCY, async (path) => ({
+      path,
+      entry: exact.has(path)
+        ? await statEntry(path, client.rootScopedIo ? root ?? undefined : undefined, true)
+        : await statEntry(path, client.rootScopedIo ? root ?? undefined : undefined),
+    })).catch(() => null);
+    requireSameRoot(root);
+    if (!fetched) return null;
+
+    const lookup = (path: string) => {
+      const index = entryPositions.get(path);
+      return index === undefined ? undefined : snapshot.entries[index];
+    };
+    const changes = new Map<string, VaultEntry | null>();
+    const probeChildren = new Map<string, readonly string[]>();
+    for (const { path, entry } of fetched) {
+      const previous = lookup(path);
+      if (entry && entry.path !== path) return null;
+      if (!exact.has(path) && (!entry || entry.kind !== "file" || previous?.kind !== "file")) return null;
+      if (previous && entry && previous.kind !== entry.kind) return null;
+      if (entry?.directoryChildren === null) return null;
+      if (entry?.directoryChildren) probeChildren.set(path, entry.directoryChildren);
+      if (entry) {
+        const { directoryChildren, ...record } = entry;
+        changes.set(path, directoryChildren === undefined ? entry : record);
+      } else changes.set(path, null);
+    }
+    const removed = new Set(fetched.filter(({ entry }) => !entry).map(({ path }) => path));
+    const removedAncestor = (path: string) => {
+      if (!removed.size) return false;
+      for (let parent = getVaultParentPath(path); parent; parent = getVaultParentPath(parent)) {
+        if (removed.has(parent)) return true;
+      }
+      return false;
+    };
+    const resultingEntry = (path: string) =>
+      removedAncestor(path) ? undefined : changes.has(path) ? changes.get(path) ?? undefined : lookup(path);
+    for (const { path, entry } of fetched) {
+      const parent = getVaultParentPath(path);
+      if (entry && parent && resultingEntry(parent)?.kind !== "directory") return null;
+    }
+    for (const [path, children] of probeChildren) {
+      // The stat is bounded to one level and new ancestors can only claim
+      // exact additions in the batch. An external unsignaled child requires
+      // reconciliation, not silently replacing the subtree with an empty one.
+      const observed = new Set(children.map((child) => normalizeVaultPath(`${path}/${child}`)));
+      if ([...observed].some((child) => !resultingEntry(child))) return null;
+      for (const previous of snapshot.entries) {
+        if (getVaultParentPath(previous.path) === path &&
+            resultingEntry(previous.path) && !observed.has(previous.path)) return null;
+      }
+      for (const [changedPath, entry] of changes) {
+        if (entry && getVaultParentPath(changedPath) === path &&
+            resultingEntry(changedPath) && !observed.has(changedPath)) return null;
+      }
+    }
+    for (const path of eager) {
+      if (!resultingEntry(path)) return null;
+    }
+    // The speculative cold read must not repopulate a trashed prefix.
+    if (deferredRead && (changes.has(deferredRead.path) || removedAncestor(deferredRead.path))) deferredRead = null;
+    const toRead = [...new Set([...changed, ...eager])].flatMap((path) => {
+      const entry = resultingEntry(path);
+      return entry && isEditableFile(entry) && (eager.has(path) || documentCache.has(path)) ? [entry] : [];
+    });
+    const loaded = await mapWithConcurrency(toRead, VAULT_READ_CONCURRENCY,
+      (entry) => loadEntry(entry, root, true));
+    requireSameRoot(root);
+    if (loaded.some(({ document }) => !document)) return null;
+
+    const changedShape = fetched.some(({ path, entry }) => Boolean(entry) !== Boolean(lookup(path)));
+    const sameDocuments = loaded.every(({ entry, document }) => documentCache.get(entry.path)?.document === document);
+    if (!changedShape && sameDocuments && fetched.every(({ path, entry }) => {
+      const old = lookup(path);
+      return !old || (entry?.mtime === old.mtime && entry.size === old.size && entry.name === old.name);
+    })) return snapshot;
+
+    if (removed.size) {
+      for (const path of documentCache.keys()) {
+        if (removed.has(path) || removedAncestor(path)) documentCache.delete(path);
+      }
+    }
+    loaded.forEach(storeLoadedEntry);
+    let entries = snapshot.entries.flatMap((entry) => {
+      const next = resultingEntry(entry.path);
+      return next ? [next] : [];
+    });
+    if (changedShape) entries = sortVaultEntries([...entries, ...fetched.flatMap(({ path, entry }) =>
+      entry && !lookup(path) ? [changes.get(path)!] : [])]);
+    fullyIndexed = entries.every((entry) => !isEditableFile(entry) || documentCache.has(entry.path));
+    return publish(entries);
+  }
+
   async function performRefresh(options: VaultRefreshOptions = {}): Promise<VaultSnapshot> {
     syncRoot();
-    if (options.changedPaths && !options.loadAll && !options.forceReload && !options.eagerPaths?.length) {
+    if (options.changedPaths && options.structuralPaths?.length && !options.loadAll && !options.forceReload) {
+      const incremental = await refreshStructuralEntries(options.changedPaths, options.structuralPaths, options.eagerPaths ?? []);
+      if (incremental) return incremental;
+    } else if (options.changedPaths && !options.loadAll && !options.forceReload && !options.eagerPaths?.length) {
       const incremental = await refreshChangedEntries(options.changedPaths);
       if (incremental) return incremental;
     }
@@ -556,6 +669,7 @@ export function createVaultStore(
             const result = await performRefresh({
               changedPaths: req.changedPaths === null ? undefined : [...req.changedPaths],
               eagerPaths: Array.from(req.eagerPaths),
+              structuralPaths: [...req.structuralPaths],
               forceReload: req.forceReload,
               loadAll: req.loadAll,
               onInitialListing: req.initialListingObservers.length
@@ -611,6 +725,7 @@ export function createVaultStore(
           deferreds: [],
           changedPaths: options.changedPaths === undefined ? null : new Set(options.changedPaths),
           eagerPaths: new Set((options.eagerPaths ?? []).map(normalizeVaultPath)),
+          structuralPaths: new Set(options.structuralPaths),
           forceReload: !!options.forceReload,
           loadAll: !!options.loadAll,
           initialListingObservers: options.onInitialListing ? [options.onInitialListing] : [],
@@ -627,6 +742,7 @@ export function createVaultStore(
         } else {
           options.changedPaths.forEach((path) => pendingRefresh!.changedPaths!.add(path));
         }
+        options.structuralPaths?.forEach((path) => pendingRefresh!.structuralPaths.add(path));
         pendingRefresh.loadAll = pendingRefresh.loadAll || !!options.loadAll;
         if (options.onInitialListing) pendingRefresh.initialListingObservers.push(options.onInitialListing);
         if (options.onDeferredDocument) pendingRefresh.deferredDocumentObservers.push(options.onDeferredDocument);

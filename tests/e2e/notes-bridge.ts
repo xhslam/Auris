@@ -1,3 +1,4 @@
+import type { VaultChange } from "@/features/notes/vault/vault-types";
 import type { Page } from "@playwright/test";
 import type {
   AppRuntimeState,
@@ -5,8 +6,8 @@ import type {
   DesktopRuntimeState,
 } from "@/features/app-runtime/app-runtime.types";
 
-export async function installLocalNotesBridge(page: Page) {
-  await page.addInitScript(() => {
+export async function installLocalNotesBridge(page: Page, extraNotes = 0) {
+  await page.addInitScript((extraNotes) => {
     const runtimeStateStorageKey = "__desktopRuntimeState";
     const vaultFiles = new Map<string, string>([
       [
@@ -18,18 +19,31 @@ export async function installLocalNotesBridge(page: Page) {
         "# Pronunciation Sprint\n\nFocus on connected speech and consonant release in longer phrases.\n",
       ],
     ]);
-    let vaultListeners: Array<() => void> = [];
+    const directories = new Set(extraNotes ? ["notes", "Archive"] : []);
+    for (let i = 0; i < extraNotes; i++) {
+      vaultFiles.set(`Archive/note-${i}.md`, "# Archived");
+    }
+    let listCalls = 0;
+    let statCalls = 0;
+    let vaultListeners: Array<(change?: VaultChange) => void> = [];
 
-    function listVaultFiles() {
-      return [...vaultFiles.keys()].map((relativePath) => ({
+    function fileRecord(relativePath: string) {
+      return {
         absolutePath: `C:/vault/${relativePath}`,
         fileName: relativePath.split("/").at(-1) ?? relativePath,
         relativePath,
-      }));
+        isDirectory: directories.has(relativePath),
+      };
     }
 
-    function notifyVaultChanged() {
-      vaultListeners.forEach((listener) => listener());
+    function listVaultFiles() {
+      listCalls += 1;
+      return [...directories, ...vaultFiles.keys()].map(fileRecord);
+    }
+
+    function notifyVaultChanged(path?: string, structural = false) {
+      const change = path ? { paths: [path], full: false, structuralPaths: structural ? [path] : [] } : undefined;
+      vaultListeners.forEach((listener) => listener(change));
     }
 
     const defaultRuntimeState: DesktopRuntimeState = {
@@ -73,6 +87,7 @@ export async function installLocalNotesBridge(page: Page) {
         __notesHarness?: {
           getFile: (relativePath: string) => string | null;
           listFiles: () => string[];
+          counts: () => { listCalls: number; statCalls: number };
           replaceFile: (relativePath: string, content: string) => void;
         };
       }
@@ -83,6 +98,7 @@ export async function installLocalNotesBridge(page: Page) {
       listFiles() {
         return [...vaultFiles.keys()];
       },
+      counts() { return { listCalls, statCalls }; },
       replaceFile(relativePath: string, content: string) {
         vaultFiles.set(relativePath, content);
         notifyVaultChanged();
@@ -170,7 +186,25 @@ export async function installLocalNotesBridge(page: Page) {
         }),
       },
       vault: {
-        createDirectory: async () => undefined,
+        createDirectory: async (relativePath: string) => {
+          if (extraNotes) {
+            if (directories.has(relativePath) || vaultFiles.has(relativePath)) throw new Error("EEXIST");
+            directories.add(relativePath);
+            notifyVaultChanged(relativePath, true);
+          }
+        },
+        ...(extraNotes ? {
+          createFile: async (relativePath: string, content: string) => {
+            if (vaultFiles.has(relativePath) || directories.has(relativePath)) throw new Error("EEXIST");
+            vaultFiles.set(relativePath, content);
+            notifyVaultChanged(relativePath, true);
+            return [];
+          },
+          statFile: async (relativePath: string) => {
+            statCalls += 1;
+            return directories.has(relativePath) || vaultFiles.has(relativePath) ? fileRecord(relativePath) : null;
+          },
+        } : {}),
         getDirectoryInfo: async () => ({
           directoryName: "English Vault",
           hasVault: true,
@@ -186,7 +220,7 @@ export async function installLocalNotesBridge(page: Page) {
             notifyVaultChanged();
           }
         },
-        onDidChange: (listener: () => void) => {
+        onDidChange: (listener: (change?: VaultChange) => void) => {
           vaultListeners.push(listener);
 
           return () => {
@@ -202,7 +236,7 @@ export async function installLocalNotesBridge(page: Page) {
         readFile: async (relativePath: string) => vaultFiles.get(relativePath) ?? null,
         removeFile: async (relativePath: string) => {
           vaultFiles.delete(relativePath);
-          notifyVaultChanged();
+          notifyVaultChanged(extraNotes ? relativePath : undefined, true);
         },
         renameFile: async (fromPath: string, toPath: string) => {
           const content = vaultFiles.get(fromPath);
@@ -223,5 +257,5 @@ export async function installLocalNotesBridge(page: Page) {
         showInFolder: async () => undefined,
       },
     };
-  });
+  }, extraNotes);
 }

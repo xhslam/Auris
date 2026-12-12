@@ -1198,7 +1198,7 @@ describe("NotesPageClient", () => {
 
     expect(desktopBridge.vault.saveFile).toHaveBeenCalledWith(
       "notes/study-note-2.md",
-      `${NEW_NOTE_BODY_PLACEHOLDER}\n`,
+      "",
       "C:/vault",
     );
 
@@ -1206,7 +1206,8 @@ describe("NotesPageClient", () => {
     const titleInput = screen.getByLabelText("Note title");
 
     expect(titleInput).toHaveValue("");
-    expect(host).toHaveTextContent(NEW_NOTE_BODY_PLACEHOLDER);
+    expect(host).toHaveAttribute("data-empty-note-hint", NEW_NOTE_BODY_PLACEHOLDER);
+    expect(host).not.toHaveTextContent(NEW_NOTE_BODY_PLACEHOLDER);
     expect(host).not.toHaveTextContent("Study Note 2");
   });
 
@@ -1242,7 +1243,8 @@ describe("NotesPageClient", () => {
     const titleInput = screen.getByLabelText("Note title");
     const host = screen.getByTestId("notes-prosemirror-host");
     expect(titleInput).toHaveValue("");
-    expect(host).toHaveTextContent(NEW_NOTE_BODY_PLACEHOLDER);
+    expect(host).toHaveAttribute("data-empty-note-hint", NEW_NOTE_BODY_PLACEHOLDER);
+    expect(host).not.toHaveTextContent(NEW_NOTE_BODY_PLACEHOLDER);
     expect(host).not.toHaveTextContent("Rhythm Drill");
   });
 

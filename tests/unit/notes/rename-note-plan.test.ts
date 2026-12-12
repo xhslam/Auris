@@ -74,6 +74,15 @@ describe("rename-note-plan", () => {
     ]);
   });
 
+  it("keeps YAML spelling, comments and CRLF intact during automatic filename sync", () => {
+    const titleBlock = "---\r\ntitle: 'First' # keep\r\n---\r\n\r\n";
+    const note = createDocument("draft.md", "First", titleBlock + "See [[draft]]");
+    const plan = buildRenameNotePlan([note], {
+      nextTitle: "First", path: note.path, preserveTitle: true,
+    });
+    expect(plan.writes).toEqual([{ path: "first.md", rawSource: titleBlock + "See [[first]]" }]);
+  });
+
   it("keeps the current path when the slug does not change", () => {
     const activeDocument = createDocument(
       "Inbox/study-note.md",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspacePersistence } from "@/components/notes-v2/use-workspace-persistence";
 import {
   closeWorkspacePath,
@@ -16,7 +16,11 @@ import {
 import type { NotesEditorMode } from "@/features/notes/editor/editor-types";
 import type { NotesRightSidebarMode } from "@/features/notes/workspace/workspace-types";
 
-export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = false) {
+export function useNotesSidebarState(
+  vaultRoot: string | null,
+  waitingForRoot = false,
+  entries?: readonly { path: string }[],
+) {
   const [workspace, setWorkspace, getVerifiedRestoredPath, restorationReady] = useWorkspacePersistence(vaultRoot, waitingForRoot);
   const [isCommandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [learningQuery, setLearningQuery] = useState("");
@@ -26,6 +30,32 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
   const [historyIndex, setHistoryIndex] = useState(-1);
   const historyStackRef = useRef<string[]>([]);
   const historyIndexRef = useRef(-1);
+
+  // The back/forward stack is independent of tabs and recent files. Only
+  // retain a lookup for paths actually visited, not the entire Vault.
+  const missing = useMemo(() => {
+    const paths = new Set(entries ? historyStack : []);
+    if (entries && paths.size) {
+      for (const entry of entries) {
+        paths.delete(entry.path);
+        if (!paths.size) break;
+      }
+    }
+    return paths;
+  }, [entries, historyStack]);
+  const target = useCallback((stack: string[], index: number, step: -1 | 1) => {
+    for (let i = index + step; i >= 0 && i < stack.length; i += step) {
+      if (!missing.has(stack[i])) return i;
+    }
+    return -1;
+  }, [missing]);
+
+  useEffect(() => {
+    historyStackRef.current = [];
+    historyIndexRef.current = -1;
+    setHistoryStack([]);
+    setHistoryIndex(-1);
+  }, [vaultRoot]);
 
   const recordHistoryPath = useCallback((path: string) => {
     const currentStack = historyStackRef.current;
@@ -45,12 +75,16 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
   }, []);
 
   useEffect(() => {
-    if (!workspace.activePath || historyStackRef.current.length > 0) {
-      return;
+    if (!restorationReady || !workspace.activePath || missing.has(workspace.activePath)) return;
+    const stack = historyStackRef.current;
+    if (!stack.length) recordHistoryPath(workspace.activePath);
+    else if (missing.has(stack[historyIndexRef.current])) {
+      // Removing the current note may have activated another tab.
+      const index = stack.lastIndexOf(workspace.activePath);
+      if (index < 0) recordHistoryPath(workspace.activePath);
+      else { historyIndexRef.current = index; setHistoryIndex(index); }
     }
-
-    recordHistoryPath(workspace.activePath);
-  }, [recordHistoryPath, workspace.activePath]);
+  }, [missing, recordHistoryPath, restorationReady, workspace.activePath]);
 
   const handleOpenPath = useCallback(
     (path: string) => {
@@ -61,7 +95,7 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
   );
 
   const handleGoBack = useCallback(() => {
-    const nextIndex = historyIndexRef.current - 1;
+    const nextIndex = target(historyStackRef.current, historyIndexRef.current, -1);
     const path = historyStackRef.current[nextIndex];
 
     if (!path) {
@@ -71,10 +105,10 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
     historyIndexRef.current = nextIndex;
     setHistoryIndex(nextIndex);
     setWorkspace((current) => openWorkspacePath(current, path));
-  }, [setWorkspace]);
+  }, [setWorkspace, target]);
 
   const handleGoForward = useCallback(() => {
-    const nextIndex = historyIndexRef.current + 1;
+    const nextIndex = target(historyStackRef.current, historyIndexRef.current, 1);
     const path = historyStackRef.current[nextIndex];
 
     if (!path) {
@@ -84,7 +118,7 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
     historyIndexRef.current = nextIndex;
     setHistoryIndex(nextIndex);
     setWorkspace((current) => openWorkspacePath(current, path));
-  }, [setWorkspace]);
+  }, [setWorkspace, target]);
 
   const handleClosePath = useCallback(
     (path: string) => {
@@ -156,8 +190,8 @@ export function useNotesSidebarState(vaultRoot: string | null, waitingForRoot = 
     handleSetRightSidebarMode,
     isCommandPaletteOpen,
     learningQuery,
-    canGoBack: historyIndex > 0,
-    canGoForward: historyIndex >= 0 && historyIndex < historyStack.length - 1,
+    canGoBack: target(historyStack, historyIndex, -1) >= 0,
+    canGoForward: historyIndex >= 0 && target(historyStack, historyIndex, 1) >= 0,
     editorMode: getEditorMode(workspace, workspace.activePath),
     searchQuery,
     setCommandPaletteOpen,

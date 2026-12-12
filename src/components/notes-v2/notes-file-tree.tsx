@@ -5,6 +5,7 @@ import { CaretRight, FileText, FileImage, Folder } from "@phosphor-icons/react";
 import {
   forwardRef,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,6 +46,9 @@ export type NotesFileTreeHandle = { collapseAll: () => void };
 export type NotesFileTreeProps = {
   activePath: string | null;
   entries: VaultEntry[];
+  titles?: ReadonlyMap<string, string>;
+  revealPath?: string | null;
+  onRevealed?: () => void;
   onOpenPath: (path: string) => void;
   onCreateNoteInPath?: (folderPath: string) => void;
   onCopyPath?: (path: string) => void;
@@ -239,6 +243,13 @@ function getExtensionLabel(name: string) {
   return extension ? extension.toUpperCase() : null;
 }
 
+export function getExplorerNoteTitle(path: string, titles: ReadonlyMap<string, string>) {
+  const title = titles.get(path);
+  if (title) return title;
+  const generated = path.match(/(?:^|\/)study-note-(\d+)\.md$/i);
+  return generated ? `未命名笔记 ${generated[1]}` : undefined;
+}
+
 function getObsidianDisplayName(node: TreeNode) {
   if (node.kind !== "file") {
     return node.name;
@@ -256,6 +267,9 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
     {
       activePath,
       entries,
+      titles,
+      revealPath,
+      onRevealed,
       onOpenPath,
       onCreateNoteInPath,
       onCopyPath,
@@ -345,29 +359,53 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
       return () => observer.disconnect();
     }, []);
 
-    // Scroll active item into view on external navigation
-    const lastScrolledPathRef = useRef<string | null>(null);
-    useEffect(() => {
-      if (!activePath || lastScrolledPathRef.current === activePath) return;
-      lastScrolledPathRef.current = activePath;
+    const [focusedIndex, setFocusedIndex] = useState(-1);
+    const newFolderRef = useRef<HTMLButtonElement>(null);
+    // Open just the created entry's ancestors, even after "collapse all".
+    useLayoutEffect(() => {
+      if (!revealPath) return;
+      const ancestors = getActiveAncestors(revealPath);
+      if (!ancestors.size) return;
+      setExpandedPaths((previous) => {
+        const next = { ...previous };
+        for (const path of ancestors) next[path] = true;
+        return next;
+      });
+    }, [revealPath]);
 
-      const index = flattened.findIndex((item) => item.node.path === activePath);
-      if (index === -1) return;
+    // The active path can arrive before its listing. A folder reveal is
+    // independent of the editor and must not open or replace the active note.
+    const lastScrolledPathRef = useRef<string | null>(null);
+    const targetPath = revealPath ?? activePath;
+    const targetIndex = useMemo(
+      () => targetPath ? flattened.findIndex((item) => item.node.path === targetPath) : -1,
+      [flattened, targetPath],
+    );
+    useLayoutEffect(() => {
+      if (!revealPath && lastScrolledPathRef.current === activePath) return;
+      const container = scrollContainerRef.current;
+      const index = targetIndex;
+      if (!container || index < 0) return;
 
       const itemTop = index * rowHeight;
-      const container = scrollContainerRef.current;
-      if (container) {
-        if (
-          itemTop < container.scrollTop ||
-          itemTop > container.scrollTop + containerHeight - rowHeight
-        ) {
-          container.scrollTop = Math.max(
-            0,
-            itemTop - containerHeight / 2 + rowHeight / 2,
-          );
-        }
+      const height = container.clientHeight || containerHeight;
+      if (itemTop < container.scrollTop || itemTop + rowHeight > container.scrollTop + height) {
+        container.scrollTop = Math.max(0, itemTop - height / 2 + rowHeight / 2);
       }
-    }, [activePath, containerHeight, flattened, rowHeight]);
+      // Scroll events may fire after paint. Mount the requested virtual row now.
+      setScrollTop(container.scrollTop);
+      lastScrolledPathRef.current = activePath;
+      if (revealPath) {
+        if (flattened[index].node.kind === "directory") {
+          if (!newFolderRef.current) return;
+          setFocusedIndex(index);
+          newFolderRef.current.focus({ preventScroll: true });
+        } else {
+          setFocusedIndex(-1);
+        }
+        onRevealed?.();
+      }
+    }, [activePath, containerHeight, flattened, onRevealed, revealPath, rowHeight, scrollTop, targetIndex]);
 
     const handleDragStart = useCallback(
       (event: React.DragEvent, node: TreeNode) => {
@@ -440,8 +478,6 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
       },
       [],
     );
-
-    const [focusedIndex, setFocusedIndex] = useState<number>(-1);
 
     const toggleFolder = useCallback(
       (folderPath: string, currentEffectiveExpanded?: boolean) => {
@@ -565,14 +601,16 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
     const totalCount = flattened.length;
     const totalHeight = totalCount * rowHeight;
 
-    // Windowing: calculate start and end index
+    // A delete, collapse or filter can shrink the list before the browser
+    // emits its clamped scroll position. Never render an empty stale window.
+    const windowTop = Math.min(scrollTop, Math.max(0, totalHeight - containerHeight));
     const startIndex = Math.max(
       0,
-      Math.floor(scrollTop / rowHeight) - TREE_OVERSCAN,
+      Math.floor(windowTop / rowHeight) - TREE_OVERSCAN,
     );
     const endIndex = Math.min(
       totalCount,
-      Math.ceil((scrollTop + containerHeight) / rowHeight) +
+      Math.ceil((windowTop + containerHeight) / rowHeight) +
         TREE_OVERSCAN,
     );
     const visibleItems = flattened.slice(startIndex, endIndex);
@@ -642,6 +680,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
                     >
                       <button
                         aria-expanded={isExpanded ? "true" : "false"}
+                        ref={node.path === revealPath ? newFolderRef : undefined}
                         className="notes-v2__tree-directory"
                         data-drop-target={
                           dropTarget === node.path ? "true" : undefined
@@ -690,6 +729,8 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
                   node.displayKind === "structured-data";
                 const canOpen = isEditable || isNotesImagePath(node.path);
                 const extensionLabel = getExtensionLabel(node.name);
+                const title = titles && node.displayKind === "markdown"
+                  ? getExplorerNoteTitle(node.path, titles) : undefined;
 
                 return (
                   <li
@@ -715,7 +756,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
                       onDragEnd={handleDragEnd}
                       onDragStart={(event) => handleDragStart(event, node)}
                       title={
-                        node.displayKind
+                        title ? `${title} · ${node.path}` : node.displayKind
                           ? `${NOTES_UI_COPY.fileTree.kinds[node.displayKind]} · ${node.path}`
                           : node.path
                       }
@@ -738,7 +779,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
                       ) : null}
                       <span className="notes-v2__tree-name">
                         {variant === "obsidian"
-                          ? getObsidianDisplayName(node)
+                          ? title ?? getObsidianDisplayName(node)
                           : node.name}
                       </span>
                       {extensionLabel ? (
