@@ -8,6 +8,7 @@ import { renameWikiLinks } from "@/features/notes/documents/rename-links";
 type BuildRenameNotePlanInput = {
   nextTitle: string;
   path: string;
+  preserveTitle?: boolean;
 };
 
 type RenameNoteWrite = {
@@ -74,7 +75,8 @@ export function buildRenameNotePlan(
         return {
           path: nextPath,
           rawSource: renameWikiLinks(
-            rewriteDocumentTitle(document, input.nextTitle),
+            // Automatic filename sync follows the editor, never the reverse.
+            input.preserveTitle ? document.rawSource : rewriteDocumentTitle(document, input.nextTitle),
             renameInput,
           ),
         };

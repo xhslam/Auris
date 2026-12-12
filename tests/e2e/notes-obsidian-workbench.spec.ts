@@ -257,13 +257,13 @@ test("keeps the workspace file tree synced with dark notes theme", async ({ page
 
 test("creates a new note with a blank title placeholder", async ({ page }) => {
   const placeholder = "输入你想说的";
-  await page.goto("/notes?resumeNoteId=pronunciation-sprint");
+  await page.goto("/notes?resumeNoteId=pronunciation-sprint", { waitUntil: "domcontentloaded" });
   await expect(
     page.locator('[data-testid="notes-prosemirror-host"], [data-testid="notes-codemirror-host"]').first(),
   ).toBeVisible();
-  await page.getByRole("button", { name: "新建" }).click();
+  await page.getByRole("button", { name: "新建", exact: true }).click();
 
-  const createdPath = await page.waitForFunction((expectedPlaceholder) => {
+  const createdPath = await page.waitForFunction(() => {
     const harness = (
       window as Window & {
         __notesHarness?: {
@@ -276,10 +276,10 @@ test("creates a new note with a blank title placeholder", async ({ page }) => {
       ?.listFiles()
       .find((candidate) => /(?:^|\/)study-note-\d+\.md$/.test(candidate));
 
-    return path && harness?.getFile(path) === `${expectedPlaceholder}\n`
+    return path && harness?.getFile(path) === ""
       ? path
       : null;
-  }, placeholder);
+  });
   const createdRelativePath = await createdPath.jsonValue();
 
   expect(typeof createdRelativePath).toBe("string");
@@ -289,7 +289,7 @@ test("creates a new note with a blank title placeholder", async ({ page }) => {
   await expect(page.getByLabel("Note title")).toHaveValue("");
   await expect(
     page.locator('[data-testid="notes-prosemirror-host"], [data-testid="notes-codemirror-host"]').first(),
-  ).toContainText(placeholder);
+  ).not.toContainText(placeholder);
   await expect(
     page.locator('[data-testid="notes-prosemirror-host"], [data-testid="notes-codemirror-host"]').first(),
   ).not.toContainText("Study Note");
@@ -336,12 +336,13 @@ test("collapses and re-expands the right sidebar", async ({ page }) => {
 });
 
 test("deletes the active note from the workbench", async ({ page }) => {
-  await page.goto("/notes?resumeNoteId=pronunciation-sprint");
+  await page.goto("/notes?resumeNoteId=pronunciation-sprint", { waitUntil: "domcontentloaded" });
   const deletedPath = await page
     .locator(".notes-v2__document-path")
     .textContent();
 
-  await page.getByRole("button", { name: "快速删除当前笔记" }).click();
+  await page.getByRole("button", { name: "pronunciation-sprint.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
   const confirmDialog = page.getByRole("alertdialog");
   await expect(confirmDialog).toContainText("删除");
   await confirmDialog.getByRole("button", { name: "删除" }).click();

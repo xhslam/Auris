@@ -254,6 +254,7 @@ async function moveNoClobber(
   afterCopy,
   beforeFileOpen,
   allowHardLink = true,
+  trackTemporaryPath,
 ) {
   const stagedPath = path.join(
     path.dirname(sourcePath),
@@ -261,7 +262,13 @@ async function moveNoClobber(
       .randomBytes(8)
       .toString("hex")}`,
   );
-  await fs.rename(sourcePath, stagedPath);
+  const releaseTemporaryPath = trackTemporaryPath?.(stagedPath);
+  try {
+    await fs.rename(sourcePath, stagedPath);
+  } catch (error) {
+    releaseTemporaryPath?.();
+    throw error;
+  }
   let createdEntries = [];
   try {
     const stagedStat = await fs.lstat(stagedPath);
@@ -333,6 +340,8 @@ async function moveNoClobber(
       );
     }
     throw error;
+  } finally {
+    releaseTemporaryPath?.();
   }
 }
 
@@ -341,6 +350,7 @@ function createVaultFileOperations({
   beforeFileOpen,
   beforePruneTrash,
   maxTrashEntries = DEFAULT_TRASH_ENTRY_LIMIT,
+  trackTemporaryPath,
   trashRoot,
   vaultRoot,
 }) {
@@ -456,6 +466,8 @@ function createVaultFileOperations({
         contentPath,
         afterCopy,
         beforeFileOpen,
+        true,
+        trackTemporaryPath,
       );
     } catch (error) {
       await fs.rm(path.join(entryRoot, "metadata.json"), { force: true });

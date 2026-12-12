@@ -461,6 +461,7 @@ export type DesktopVaultRoot = {
 };
 
 export type DesktopVaultFileRecord = {
+  directoryChildren?: readonly string[] | null;
   absolutePath: string;
   fileName: string;
   isDirectory?: boolean;
@@ -804,10 +805,11 @@ export type DesktopBridge = {
   };
   vault: {
     copyFile?: (fromPath: string, toPath: string) => Promise<void>;
-    createDirectory?: (relativePath: string) => Promise<void>;
+    createDirectory?: (relativePath: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
+    createFile?: (relativePath: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
     listFiles: (expectedRoot?: string, metadata?: VaultListingMetadata) => Promise<DesktopVaultFileRecord[]>;
-    statFile?: (relativePath: string, expectedRoot: string) => Promise<DesktopVaultFileRecord | null>;
+    statFile?: (relativePath: string, expectedRoot: string, inspectDirectory?: boolean) => Promise<DesktopVaultFileRecord | null>;
     // 已知（用户此前授权过）的 vault 根。Workspace Rail 的数据源。
     listRoots?: () => Promise<DesktopVaultRoot[]>;
     moveFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
@@ -818,7 +820,7 @@ export type DesktopBridge = {
     pickFile?: () => Promise<DesktopVaultFileSelection>;
     readFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
     renameFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
-    removeFile: (relativePath: string) => Promise<void>;
+    removeFile: (relativePath: string, expectedRoot?: string) => Promise<void>;
     restoreLastDeleted?: () => Promise<string | null>;
     revealFile?: (relativePath: string) => Promise<void>;
     revealPluginsDirectory: () => Promise<void>;

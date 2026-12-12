@@ -28,11 +28,13 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
     async copyEntry(fromPath: string, toPath: string) {
       await service.copyEntry(fromPath, toPath);
     },
-    async createDirectory(path: string) {
-      await service.createDirectory(path);
+    async createDirectory(path, expectedRoot = client.rootPath ?? undefined, exclusive) {
+      await service.createDirectory(path, expectedRoot, exclusive);
     },
-    async deleteEntry(path: string) {
-      await service.removeMarkdownFile(path);
+    createFile: service.createFile ? (path, content, expectedRoot = client.rootPath ?? undefined) =>
+      service.createFile!(path, content, expectedRoot) : undefined,
+    async deleteEntry(path, expectedRoot = client.rootPath ?? undefined) {
+      await service.removeMarkdownFile(path, expectedRoot);
     },
     async getDirectoryInfo() {
       const request = ++rootRequest;
@@ -40,10 +42,15 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
       if (request === rootRequest) client.rootPath = info.vaultPath ?? null;
       return info;
     },
-    statEntry: service.statFile ? async (path, expectedRoot = client.rootPath ?? undefined) => {
+    statEntry: service.statFile ? async (path, expectedRoot = client.rootPath ?? undefined, inspectDirectory) => {
       if (!expectedRoot || isHiddenVaultPath(path)) return null;
-      const record = await service.statFile!(path, expectedRoot);
-      return record ? toVaultEntry(record) : null;
+      const record = inspectDirectory
+        ? await service.statFile!(path, expectedRoot, true)
+        : await service.statFile!(path, expectedRoot);
+      return record ? {
+        ...toVaultEntry(record),
+        ...(record.directoryChildren !== undefined ? { directoryChildren: record.directoryChildren } : {}),
+      } : null;
     } : undefined,
     async listEntries(expectedRoot?: string, metadata?: VaultListingMetadata) {
       const root = expectedRoot ?? client.rootPath ?? undefined;

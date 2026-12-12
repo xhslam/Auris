@@ -54,6 +54,8 @@ export type VaultListing = {
 export type VaultChange = {
   paths: readonly string[];
   full: boolean;
+  /** Exact structural paths reported by a completed local Vault operation. */
+  structuralPaths?: readonly string[];
   // A real Win32 directory's own attributes changed; still notify media and
   // other subscribers, but this alone isn't evidence of changed note entries.
   directoryMetadataChanged?: true;
@@ -61,10 +63,13 @@ export type VaultChange = {
 
 export type VaultClient = {
   rootScopedIo?: true;
-  statEntry?: (path: string, expectedRoot?: string) => Promise<VaultEntry | null>;
+  statEntry?: (path: string, expectedRoot?: string, inspectDirectory?: boolean) =>
+    Promise<(VaultEntry & { directoryChildren?: readonly string[] | null }) | null>;
   copyEntry?: (fromPath: string, toPath: string) => Promise<void>;
-  createDirectory: (path: string) => Promise<void>;
-  deleteEntry: (path: string) => Promise<void>;
+  createDirectory: (path: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
+  // Create without replacing an existing file. Returns only newly created parent paths.
+  createFile?: (path: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
+  deleteEntry: (path: string, expectedRoot?: string) => Promise<void>;
   listEntries: (expectedRoot?: string, metadata?: VaultListingMetadata) => Promise<VaultEntry[]>;
   moveEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   readFile: (path: string, expectedRoot?: string) => Promise<string | null>;

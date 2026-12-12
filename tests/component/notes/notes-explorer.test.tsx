@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { NotesExplorer } from "@/components/notes-v2/notes-explorer";
+import { createNoteDocument } from "@/features/notes/documents/document-repository";
 import type { VaultEntry } from "@/features/notes/vault/vault-types";
 
 function file(path: string): VaultEntry {
@@ -112,6 +113,93 @@ describe("NotesExplorer", () => {
     expect(screen.getByRole("searchbox")).toHaveValue("");
     expect(screen.getByRole("button", { name: /notes/ })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "draft.md" })).not.toBeInTheDocument();
+  });
+
+  it("reveals a nested empty folder after the create returns, even with a collapsed filtered tree", async () => {
+    const onCreateFolderInPath = vi.fn(async () => "notes/sub/错题集");
+    const props = {
+      activePath: "notes/sub/draft.md", onOpenPath: vi.fn(), onCollapse: vi.fn(), onCreateFolderInPath,
+    };
+    const { rerender } = render(<NotesExplorer {...props} entries={entries} />);
+    collapseAll();
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "draft" } });
+    fireEvent.contextMenu(screen.getByRole("button", { name: "sub" }));
+    await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "New Folder" })); });
+    expect(onCreateFolderInPath).toHaveBeenCalledWith("notes/sub");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    // The tree may receive its committed snapshot after the operation returns.
+    rerender(<NotesExplorer {...props} entries={[...entries, {
+      kind: "directory", path: "notes/sub/错题集", name: "错题集", mtime: null, size: null,
+    }]} />);
+    expect(screen.getByRole("button", { name: "错题集" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "draft.md" })).toHaveAttribute("data-active", "true");
+    expect(props.onOpenPath).not.toHaveBeenCalled();
+    // This is one reveal, not a new rule pinning the folder permanently open.
+    collapseAll();
+    expect(screen.queryByRole("button", { name: "错题集" })).not.toBeInTheDocument();
+  });
+
+  it("reveals an off-screen toolbar creation without waiting for a browser scroll event", async () => {
+    const path = "z-第十章.md";
+    const existing = Array.from({ length: 10_000 }, (_, index) => file(`a-${index}.md`));
+    const props = { onOpenPath: vi.fn(), onCollapse: vi.fn(), onCreateNoteInPath: vi.fn(async () => path) };
+    const { rerender } = render(<NotesExplorer {...props} activePath={null} entries={existing} />);
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "新建 Markdown 文件" })); });
+    expect(props.onCreateNoteInPath).toHaveBeenCalledWith("");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    rerender(<NotesExplorer {...props} activePath={null} entries={[...existing, file(path)]} />);
+    expect(screen.getByRole("button", { name: path })).toBeVisible();
+    expect(screen.getAllByRole("treeitem").length).toBeLessThan(100);
+    // Removing most entries must not leave a stale virtual window beyond the end.
+    rerender(<NotesExplorer {...props} activePath={null} entries={[file("remaining.md")]} />);
+    expect(screen.getByRole("button", { name: "remaining.md" })).toBeVisible();
+  });
+
+  it("keeps filters on cancellation and reveals a committed folder in reverse sort order", async () => {
+    const folder = { kind: "directory" as const, path: "aaa", name: "aaa", mtime: null, size: null };
+    const folders = Array.from({ length: 220 }, (_, i) => ({ ...folder, path: "z" + i, name: "z" + i }));
+    const create = vi.fn(async (): Promise<string | null> => "aaa").mockResolvedValueOnce(null);
+    const props = { activePath: null, onOpenPath: vi.fn(), onCollapse: vi.fn(), onCreateFolderInPath: create };
+    const { rerender } = render(<NotesExplorer {...props} entries={folders} />);
+    fireEvent.click(screen.getByRole("button", { name: "按名称倒序排列" }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "z2" } });
+    const button = screen.getByRole("button", { name: "新建文件夹" });
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole("searchbox")).toHaveValue("z2");
+    rerender(<NotesExplorer {...props} entries={[...folders, folder]} />);
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole("button", { name: "aaa" })).toHaveFocus();
+    expect(create).toHaveBeenCalledWith("");
+  });
+
+  it("tracks explicit live titles and searches by title or file path without changing file operations", () => {
+    const path = "notes/study-note-78.md";
+    const doc = (rawSource: string) => createNoteDocument({ path, rawSource, mtime: null });
+    const props = { activePath: path, onOpenPath: vi.fn(), onCollapse: vi.fn(), entries: [file(path)] };
+    const { rerender } = render(<NotesExplorer {...props} documents={[doc("")]} />);
+    const button = screen.getByRole("button", { name: "study-note-78.md" });
+    expect(button).toHaveTextContent("未命名笔记 78");
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "未命名笔记" } });
+    expect(button).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
+    rerender(<NotesExplorer {...props} documents={[doc("正文\n## 这不是标题")]} />);
+    expect(button).not.toHaveTextContent("这不是标题");
+    rerender(<NotesExplorer {...props} documents={[doc("# 高数：复习计划\n\n正文")]} />);
+    expect(button).toHaveTextContent("高数：复习计划");
+    rerender(<NotesExplorer {...props} documents={[doc("---\ntitle: 自动控制原理\n---\n# 参考资料")]} />);
+    expect(button).toHaveTextContent("自动控制原理");
+    expect(button).toHaveAttribute("title", `自动控制原理 · ${path}`);
+    for (const text of ["控制原理", "study-note-78"]) {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
+      expect(screen.getByText("自动控制原理")).toBeVisible();
+    }
+    fireEvent.click(button);
+    expect(props.onOpenPath).toHaveBeenCalledWith(path);
   });
 
   it("exposes low-frequency actions and full folder names", () => {

@@ -66,6 +66,7 @@ import {
 } from "@/features/notes/workbench/notes-save-to-vault";
 import {
   claimSaveTarget,
+  forgetSaveTarget,
   isCurrentSaveTarget,
 } from "@/features/notes/persistence/save-target-claim";
 
@@ -122,6 +123,18 @@ function findDocumentByPath(documents: NoteDocument[], path: string) {
   return documents.find((document) => document.path === path) ?? null;
 }
 
+
+function hasMutationAtOrAbove(paths: Set<string>, path: string) {
+  if (paths.size === 0) return false;
+  let candidate = path;
+  while (candidate) {
+    if (paths.has(candidate)) return true;
+    const separator = candidate.lastIndexOf("/");
+    if (separator < 0) break;
+    candidate = candidate.slice(0, separator);
+  }
+  return false;
+}
 
 function resolveResumePath(
   documents: NoteDocument[],
@@ -185,6 +198,10 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   const saveChainRef =
     useRef<Map<string, Promise<NotesPersistenceResult>>>(new Map());
   const mutationPathsRef = useRef(new Set<string>());
+  // If trash succeeded but refresh failed, the old listing can still contain
+  // the last tab. Never auto-select it again from that same listing.
+  const trashedSinceListingRef = useRef(new Set<string>());
+  useLayoutEffect(() => { trashedSinceListingRef.current.clear(); }, [snapshot.entries, renderedRoot]);
   const backlinksTimerRef = useRef<number | null>(null);
   const liveDocumentsRef = useRef<LiveNoteDocuments>({});
   // The resume target (?resumeNoteId=…) must only seed the *initial* active
@@ -352,7 +369,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       : resolveResumePath(documents, resumeNoteId);
     const nextPath = resumePath ?? workspace.activePath ?? documents[0]?.path ?? null;
 
-    if (!nextPath) {
+    if (!nextPath || hasMutationAtOrAbove(trashedSinceListingRef.current, nextPath)) {
       return;
     }
 
@@ -890,7 +907,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
   );
 
   const clearLocalDocumentState = useCallback(
-    (paths: string[]) => {
+    (paths: string[], afterDelete = false) => {
       if (paths.length === 0) {
         return;
       }
@@ -902,7 +919,13 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         if (recoveryTimer) window.clearTimeout(recoveryTimer);
         recoveryCaptureTimerRef.current.delete(path);
         recoveryPendingDraftRef.current.delete(path);
-        void clearNotesRecoveryDraft(path, client.rootPath);
+        pendingChangedDocumentsRef.current.delete(path);
+        previousDerivedDocumentsRef.current.delete(path);
+        // Do not delete an unread recovery record just because a directory
+        // containing it was removed. Only clean up drafts this editor owns.
+        if (!afterDelete || settledRecoveryPathsRef.current.has(path)) {
+          void clearNotesRecoveryDraft(path, client.rootPath).catch(() => setErrorMessage(NOTES_UI_COPY.errors.recovery));
+        }
         saveBaselineRef.current.delete(path);
         awaitingSavedSnapshotRef.current.delete(path);
         verifiedConflictCandidatesRef.current.delete(path);
@@ -928,7 +951,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
         return next;
       });
     },
-    [clearPendingDerivation, client.rootPath],
+    [clearPendingDerivation, client.rootPath, setErrorMessage],
   );
 
   const scheduleRecoveryCapture = useCallback(
@@ -1168,8 +1191,8 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
       path: string,
       saveType: NotesSaveType,
     ): Promise<NotesPersistenceResult> => {
-      if (mutationPathsRef.current.has(path)) {
-        return { message: "笔记正在重命名，请稍后保存。", status: "failed" };
+      if (hasMutationAtOrAbove(mutationPathsRef.current, path)) {
+        return { message: "笔记正在进行文件操作，请稍后保存。", status: "failed" };
       }
       const document =
         liveDocumentsRef.current[path] ??
@@ -1207,18 +1230,22 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     const scopeIsCurrent = () => vaultScopeRef.current === renderScope && client.rootPath === renderedRoot;
     if (!usesCurrentRoot || !scopeIsCurrent()) return false;
     const targets = [...new Set(paths)];
-    if (targets.some((path) => mutationPathsRef.current.has(path))) return false;
+    if (targets.some((path) => hasMutationAtOrAbove(mutationPathsRef.current, path))) return false;
     targets.forEach((path) => mutationPathsRef.current.add(path));
     try {
       for (const path of targets) {
         const pending = saveChainRef.current.get(path);
-        if (pending && (await pending).status !== "saved") return false;
+        const result = pending && await pending;
         if (!scopeIsCurrent()) return false;
+        if (result && result.status !== "saved") {
+          setErrorMessage(result.status === "failed" ? result.message : "笔记尚未保存，请检查文件后重试。");
+          return false;
+        }
         if (!dirtyPathsRef.current[path]) continue;
         const document = liveDocumentsRef.current[path];
         if (!document || (await saveDocumentNow(path, document.rawSource, "manual")).status !== "saved") return false;
         if (dirtyPathsRef.current[path]) {
-          setErrorMessage("正文仍在编辑，已保留草稿，请停止输入后重试重命名。");
+          setErrorMessage("正文仍在编辑，已保留草稿，请停止输入后重试。");
           return false;
         }
       }
@@ -1231,14 +1258,73 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     }
   }, [client, renderedRoot, renderScope, saveDocumentNow, setErrorMessage, usesCurrentRoot]);
 
+  // A folder deletion owns the whole subtree, including notes opened during
+  // the IPC. Drain existing writes first: dropping their Promise cannot stop
+  // the main process from recreating a path after it was moved to trash.
+  const runDocumentDeletion = useCallback(async (
+    path: string,
+    kind: "directory" | "file",
+    remove: () => Promise<void>,
+  ): Promise<string[] | null> => {
+    const affected = (candidate: string) => candidate === path ||
+      (kind === "directory" && candidate.startsWith(`${path}/`));
+    if (hasMutationAtOrAbove(mutationPathsRef.current, path) ||
+        (kind === "directory" && [...mutationPathsRef.current].some(affected))) {
+      setErrorMessage("笔记正在移动或重命名，请稍后重试。");
+      return null;
+    }
+    const targets = kind === "file" ? [path] : [
+      path,
+      ...Object.keys(liveDocumentsRef.current).filter(affected),
+      ...[...saveChainRef.current.keys()].filter(affected),
+    ];
+    if (targets.some((target) => dirtyPathsRef.current[target] &&
+        (saveMetaRef.current.get(target)?.isMissing || saveMetaRef.current.get(target)?.isDivergent))) {
+      setErrorMessage("文件已变化或不存在，已保留草稿。请先解决冲突，再重试删除。");
+      return null;
+    }
+    const retained: string[] = [];
+    const committed = await runDocumentMutation(targets, async () => {
+      // Another document may have been edited while the last one was saving.
+      if (Object.keys(dirtyPathsRef.current).some(affected)) {
+        setErrorMessage("正文仍在编辑，已保留草稿，请停止输入后重试删除。");
+        return false;
+      }
+      await remove();
+      if (client.rootPath !== renderedRoot || vaultScopeRef.current !== renderScope) return false;
+
+      trashedSinceListingRef.current.add(path);
+      const clean: string[] = [];
+      const known = kind === "file" ? targets :
+        new Set([...targets, ...[...saveMetaRef.current.keys()].filter(affected)]);
+      for (const target of known) {
+        forgetSaveTarget(target);
+        if (dirtyPathsRef.current[target]) {
+          // The trash contains the pre-delete bytes, not what was typed while
+          // it was in flight. Keep the latter open and never autosave it back.
+          retained.push(target);
+          const meta = saveMetaRef.current.get(target);
+          if (meta) saveMetaRef.current.set(target, { ...meta, isMissing: true });
+        } else {
+          clean.push(target);
+        }
+      }
+      clearLocalDocumentState(clean, true);
+      return true;
+    });
+    return committed ? retained : null;
+  }, [clearLocalDocumentState, client, renderedRoot, renderScope, runDocumentMutation, setErrorMessage]);
+
   const reconcileDocumentRename = useCallback(async (input: {
-    path: string; nextPath: string; nextTitle?: string;
+    path: string; nextPath: string; nextTitle?: string; preserveTitle?: boolean;
     documents: NoteDocument[];
     persistedSources: Map<string, string>;
   }) => {
     const currentDocuments = input.documents.map((doc) => liveDocumentsRef.current[doc.path] ?? doc);
     const writes = input.nextTitle !== undefined
-      ? buildRenameNotePlan(currentDocuments, { path: input.path, nextTitle: input.nextTitle }).writes
+      ? buildRenameNotePlan(currentDocuments, {
+          path: input.path, nextTitle: input.nextTitle, preserveTitle: input.preserveTitle,
+        }).writes
       : currentDocuments.filter((doc) => doc.path === input.path || doc.path.startsWith(`${input.path}/`))
         .map((doc) => ({ path: input.nextPath + doc.path.slice(input.path.length), rawSource: doc.rawSource }));
     const recoveryUpdates: Promise<unknown>[] = [];
@@ -1484,9 +1570,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
     activeDocument,
     backlinks,
     cancelPendingResume,
-    clearLocalDocumentState,
-    clearPendingDerivation,
-    clearPendingSave,
+    runDocumentDeletion,
     runDocumentMutation,
     reconcileDocumentRename,
     dirtyPaths,

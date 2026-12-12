@@ -1,29 +1,54 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type Ref, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowsInLineVertical, CaretLeft, CaretUpDown, SortAscending, SortDescending, GearSix, Command, DotsThree, FilePlus, FolderOpen, FolderPlus, ArrowClockwise, MagnifyingGlass, X } from "@phosphor-icons/react";
-import { NotesFileTree, type NotesFileTreeHandle } from "./notes-file-tree";
+import { getExplorerNoteTitle, NotesFileTree, type NotesFileTreeHandle } from "./notes-file-tree";
 import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
 import { isHiddenVaultPath, isSystemVaultFile } from "@/features/notes/vault/vault-path";
 import type { NotesWorkbenchProps } from "./notes-workbench";
+
+export type NotesExplorerHandle = { revealCreated: (path: string) => void };
 
 type Props = Pick<NotesWorkbenchProps,
   "activePath" | "entries" | "directoryInfo" | "onOpenPath" | "onCreateNoteInPath" |
   "onCreateFolderInPath" | "onDeletePath" | "onRenamePath" | "onRevealPath" |
   "onMovePath" | "onCopyPath" | "onPickDirectory" | "onRefresh" | "isLoading"
-> & { onCollapse: () => void; onOpenFile?: () => void; onOpenCommands?: () => void };
+> & {
+  ref?: Ref<NotesExplorerHandle>;
+  documents?: NotesWorkbenchProps["documents"];
+  onCollapse: () => void;
+  onOpenFile?: () => void;
+  onOpenCommands?: () => void;
+};
 
 const subscribeHydration = () => () => {};
 const clientReady = () => true;
 const serverReady = () => false;
 
 /** Reuses Auris's vault operations; the explorer never writes files itself. */
-export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefresh, isLoading, directoryInfo, onPickDirectory, ...tree }: Props) {
+export function NotesExplorer({ ref, documents, onCollapse, onOpenFile, onOpenCommands, onRefresh, isLoading, directoryInfo, onPickDirectory, ...tree }: Props) {
   // Native vault status is client-only. Keep initial SSR/client chrome identical.
   const hydrated = useSyncExternalStore(subscribeHydration, clientReady, serverReady);
   const resolvedDirectoryInfo = hydrated ? directoryInfo : undefined;
   const [query, setQuery] = useState("");
+  const [revealPath, setRevealPath] = useState<string | null>(null);
+  const revealCreated = useCallback((path: string) => {
+    setQuery("");
+    setRevealPath(path);
+  }, []);
+  const finishReveal = useCallback(() => setRevealPath(null), []);
+  useImperativeHandle(ref, () => ({ revealCreated }), [revealCreated]);
+  // Only reveal a committed path. A cancelled name prompt or failed write must
+  // leave the current filter, expansion state and active document alone.
+  const createNote = async (parent: string) => {
+    const path = await tree.onCreateNoteInPath?.(parent);
+    if (path) revealCreated(path);
+  };
+  const createFolder = async (parent: string) => {
+    const path = await tree.onCreateFolderInPath?.(parent);
+    if (path) revealCreated(path);
+  };
   const [searchOpen, setSearchOpen] = useState(false);
   const [sortDescending, setSortDescending] = useState(false);
   useEffect(() => { if (searchOpen) searchRef.current?.focus(); }, [searchOpen]);
@@ -40,6 +65,20 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
     !hydrated || (resolvedDirectoryInfo?.connectionStatus === "unknown" && !tree.entries.length);
   const configured = !isExplicitlyUnconfigured && !isConnecting;
   const needle = query.trim().toLocaleLowerCase();
+  // Read only already-hydrated documents. A later section heading is not a
+  // document title. Keep labels separate so editing cannot rebuild/sort the tree.
+  const titles = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const doc of documents ?? []) {
+      if (doc.formatId && doc.formatId !== "markdown") continue;
+      const yaml = doc.frontmatter.title;
+      const first = doc.parsed.headings[0];
+      const title = (typeof yaml === "string" && yaml.trim()) ||
+        (first?.depth === 1 && first.line === 0 && first.text.trim());
+      if (title) labels.set(doc.path, title);
+    }
+    return labels;
+  }, [documents]);
   const visibleEntries = useMemo(
     () =>
       tree.entries.filter(
@@ -58,10 +97,11 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
     () =>
       needle
         ? visibleEntries.filter((entry) =>
-            entry.path.toLocaleLowerCase().includes(needle),
+            entry.path.toLocaleLowerCase().includes(needle) ||
+            (entry.kind === "file" && getExplorerNoteTitle(entry.path, titles)?.toLocaleLowerCase().includes(needle)),
           )
         : visibleEntries,
-    [needle, visibleEntries],
+    [needle, visibleEntries, titles],
   );
   const closeMenu = (restoreFocus = false) => {
     if (!menuRef.current) return;
@@ -73,8 +113,8 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
   return (
     <aside aria-label="笔记文件栏" className="notes-explorer">
       <div className="notes-explorer__actions" role="toolbar" aria-label="文件操作">
-        <button type="button" disabled={!configured || !tree.onCreateNoteInPath} onClick={() => tree.onCreateNoteInPath?.("")} title="新建 Markdown 文件" aria-label="新建 Markdown 文件"><FilePlus size={18} aria-hidden="true" /></button>
-        <button type="button" disabled={!configured || !tree.onCreateFolderInPath} onClick={() => tree.onCreateFolderInPath?.("")} title="新建文件夹" aria-label="新建文件夹"><FolderPlus size={18} aria-hidden="true" /></button>
+        <button type="button" disabled={!configured || !tree.onCreateNoteInPath} onClick={() => void createNote("")} title="新建 Markdown 文件" aria-label="新建 Markdown 文件"><FilePlus size={18} aria-hidden="true" /></button>
+        <button type="button" disabled={!configured || !tree.onCreateFolderInPath} onClick={() => void createFolder("")} title="新建文件夹" aria-label="新建文件夹"><FolderPlus size={18} aria-hidden="true" /></button>
         <button type="button" aria-label="按名称倒序排列" aria-pressed={sortDescending} title={sortDescending ? "名称：Z → A，点击切换" : "名称：A → Z，点击切换"} onClick={() => setSortDescending((value) => !value)}>{sortDescending ? <SortDescending size={18} aria-hidden="true" /> : <SortAscending size={18} aria-hidden="true" />}</button>
         <button type="button" disabled={!configured} title="折叠全部文件夹" aria-label="折叠全部文件夹" onClick={() => treeRef.current?.collapseAll()}><ArrowsInLineVertical size={18} aria-hidden="true" /></button>
         <button type="button" aria-label="筛选文件" title="筛选文件" aria-expanded={searchOpen} aria-controls={searchId} onClick={() => { setSearchOpen((open) => !open); setQuery(""); }}><MagnifyingGlass size={18} aria-hidden="true" /></button>
@@ -101,7 +141,13 @@ export function NotesExplorer({ onCollapse, onOpenFile, onOpenCommands, onRefres
           <p className="notes-explorer__hint" role="status">正在连接笔记库…</p>
         ) : isLoading && !tree.entries.length ? <p className="notes-explorer__hint" role="status">正在加载文件…</p> : (
           <>
-            <NotesFileTree {...tree} ref={treeRef} entries={entries} filterActive={Boolean(needle)} rowHeight={28} indentWidth={16} sortDescending={sortDescending} key={resolvedDirectoryInfo?.vaultPath ?? "vault"} variant="obsidian" />
+            <NotesFileTree
+              {...tree} ref={treeRef} entries={entries} titles={titles}
+              onCreateNoteInPath={createNote} onCreateFolderInPath={createFolder}
+              revealPath={revealPath} onRevealed={finishReveal}
+              filterActive={Boolean(needle)} rowHeight={28} indentWidth={16}
+              sortDescending={sortDescending} key={resolvedDirectoryInfo?.vaultPath ?? "vault"} variant="obsidian"
+            />
             {!entries.length ? <p className="notes-explorer__hint" role="status">{needle ? "没有匹配的文件" : "文件夹为空，点击上方新建文档。"}</p> : null}
           </>
         )}

@@ -9,7 +9,8 @@ import type { NotesDirectoryInfo } from "@/features/notes/note-types";
 
 export type DesktopVaultService = {
   copyEntry: (fromPath: string, toPath: string) => Promise<void>;
-  createDirectory: (relativePath: string) => Promise<void>;
+  createDirectory: NonNullable<DesktopBridge["vault"]["createDirectory"]>;
+  createFile?: DesktopBridge["vault"]["createFile"];
   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
   listFiles: DesktopBridge["vault"]["listFiles"];
   statFile?: NonNullable<DesktopBridge["vault"]["statFile"]>;
@@ -20,7 +21,7 @@ export type DesktopVaultService = {
   pickFile?: () => Promise<{ directoryInfo: NotesDirectoryInfo; selectedFilePath: string | null }>;
   readMarkdownFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
   renameMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
-  removeMarkdownFile: (relativePath: string) => Promise<void>;
+  removeMarkdownFile: DesktopBridge["vault"]["removeFile"];
   restoreLastDeletedEntry: () => Promise<string | null>;
   revealEntry: (relativePath: string) => Promise<void>;
   saveMarkdownFile: (relativePath: string, content: string, expectedRoot?: string) => Promise<void>;
@@ -83,9 +84,10 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
         toPath,
       );
     },
-    async createDirectory(relativePath: string) {
-      await requireVaultCapability(bridge.vault.createDirectory, "createDirectory")(relativePath);
+    async createDirectory(relativePath, ...options) {
+      await requireVaultCapability(bridge.vault.createDirectory, "createDirectory")(relativePath, ...options);
     },
+    createFile: bridge.vault.createFile,
     async getDirectoryInfo() {
       return toNotesDirectoryInfo(await bridge.vault.getDirectoryInfo());
     },
@@ -111,8 +113,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
     async renameMarkdownFile(fromPath: string, toPath: string, expectedRoot?: string) {
       await requireVaultCapability(bridge.vault.renameFile, "renameFile")(fromPath, toPath, ...(expectedRoot === undefined ? [] : [expectedRoot] as const));
     },
-    async removeMarkdownFile(relativePath: string) {
-      await bridge.vault.removeFile(relativePath);
+    async removeMarkdownFile(relativePath, ...options) {
+      await bridge.vault.removeFile(relativePath, ...options);
     },
     async restoreLastDeletedEntry() {
       return requireVaultCapability(

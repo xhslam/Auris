@@ -635,10 +635,15 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
   vault: {
     copyFile: (fromPath, toPath) =>
       invoke("shadowing:vault:copy-file", fromPath, toPath),
-    createDirectory: (relativePath) => invoke("shadowing:vault:create-directory", relativePath),
+    createDirectory: (relativePath, expectedRoot, exclusive) =>
+      invoke("shadowing:vault:create-directory", relativePath, expectedRoot, exclusive),
+    createFile: (relativePath, content, expectedRoot) =>
+      invoke("shadowing:vault:create-file", relativePath, content, expectedRoot),
     getDirectoryInfo: () => invoke("shadowing:vault:get-directory-info"),
     listFiles: (expectedRoot, metadata) => invoke("shadowing:vault:list-files", expectedRoot, metadata),
-    statFile: (relativePath, expectedRoot) => invoke("shadowing:vault:stat-file", relativePath, expectedRoot),
+    statFile: (relativePath, expectedRoot, inspectDirectory) => invoke(
+      "shadowing:vault:stat-file", relativePath, expectedRoot, inspectDirectory,
+    ),
     moveFile: (fromPath, toPath, expectedRoot) => invoke("shadowing:vault:move-file", fromPath, toPath, expectedRoot),
     onDidChange: (listener) => {
       if (typeof listener !== "function") {
@@ -659,7 +664,7 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
     readFile: (relativePath, expectedRoot) => invoke("shadowing:vault:read-file", relativePath, expectedRoot),
     renameFile: (fromPath, toPath, expectedRoot) =>
       invoke("shadowing:vault:rename-file", fromPath, toPath, expectedRoot),
-    removeFile: (relativePath) => invoke("shadowing:vault:remove-file", relativePath),
+    removeFile: (relativePath, expectedRoot) => invoke("shadowing:vault:remove-file", relativePath, expectedRoot),
     restoreLastDeleted: () => invoke("shadowing:vault:restore-last-deleted"),
     revealFile: (relativePath) => invoke("shadowing:vault:reveal-file", relativePath),
     revealPluginsDirectory: () => invoke("shadowing:vault:reveal-plugins-directory"),

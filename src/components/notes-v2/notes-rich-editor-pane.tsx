@@ -481,6 +481,7 @@ export function NotesRichEditorPane({
     null,
   );
   const [virtualTitleDraft, setVirtualTitleDraft] = useState("");
+  const cancelVirtualTitleBlurRef = useRef(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [isFindOpen, setIsFindOpen] = useState(false);
@@ -729,6 +730,7 @@ export function NotesRichEditorPane({
   );
 
   const commitVirtualTitle = useCallback(() => {
+    if (cancelVirtualTitleBlurRef.current) return;
     const nextTitle = virtualTitleDraft.trim();
     const currentEditableDocument = editableDocumentRef.current;
 
@@ -751,6 +753,7 @@ export function NotesRichEditorPane({
 
   const handleVirtualTitleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") {
         event.preventDefault();
         event.currentTarget.blur();
@@ -758,8 +761,10 @@ export function NotesRichEditorPane({
 
       if (event.key === "Escape") {
         event.preventDefault();
+        cancelVirtualTitleBlurRef.current = true;
         setVirtualTitleDraft("");
         event.currentTarget.blur();
+        cancelVirtualTitleBlurRef.current = false;
       }
     },
     [],
@@ -1610,7 +1615,7 @@ export function NotesRichEditorPane({
             onBlur={commitVirtualTitle}
             onChange={(event) => setVirtualTitleDraft(event.target.value)}
             onKeyDown={handleVirtualTitleKeyDown}
-            placeholder=""
+            placeholder="输入标题"
             readOnly={readOnly}
             type="text"
             value={virtualTitleDraft}
@@ -1623,6 +1628,7 @@ export function NotesRichEditorPane({
         <div
           className="notes-v2__editor-host notes-v2__editor-host--wysiwyg"
           data-testid="notes-prosemirror-host"
+          data-empty-note-hint={readOnly ? undefined : NEW_NOTE_BODY_PLACEHOLDER}
           onContextMenu={handleContextMenu}
           ref={hostRef}
         />

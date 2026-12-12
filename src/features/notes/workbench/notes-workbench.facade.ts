@@ -113,18 +113,17 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
   } = useNotesSidebarState(
     client.rootPath,
     !!client.rootScopedIo && directoryInfo.connectionStatus === "unknown",
+    snapshot.rootPath === client.rootPath && !isLoading ? snapshot.entries : undefined,
   );
   const {
     activeDocument,
     backlinks,
     cancelPendingResume,
-    clearLocalDocumentState,
     handleCopyWriteConflictDiff,
     handleKeepWriteConflict,
     handleReloadWriteConflict,
-    clearPendingDerivation,
-    clearPendingSave,
     runDocumentMutation,
+    runDocumentDeletion,
     reconcileDocumentRename,
     dirtyPaths,
     documents,
@@ -291,10 +290,8 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
     lastRunCommandTitle,
   } = useNotesActions({
     activeDocument,
-    clearLocalDocumentState,
-    clearPendingDerivation,
-    clearPendingSave,
     runDocumentMutation,
+    runDocumentDeletion,
     reconcileDocumentRename,
     client,
     desktopBridge,
@@ -428,7 +425,17 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
       localTitleEdits.delete(path);
       const title = getEditedFilenameTitle(path, edit.before, edit.after, rawSource);
       if (title && slugifyNoteFileName(title).toLowerCase() !== basename.toLowerCase()) {
-        void handleRenameNoteToTitle(path, title);
+        void handleRenameNoteToTitle(path, title, {
+          ...edit,
+          onMoved(nextPath) {
+            // If typing continued during the move, let the next save sync
+            // that newer heading under the new tab identity.
+            const pending = localTitleEdits.get(path);
+            if (!pending || localTitleEditsRef.current !== localTitleEdits) return;
+            localTitleEdits.delete(path);
+            localTitleEdits.set(nextPath, pending);
+          },
+        });
       }
     }, TITLE_FILENAME_SYNC_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
