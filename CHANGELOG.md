@@ -2,6 +2,13 @@
 
 Each new stable tag must have its own `## X.Y.Z - YYYY-MM-DD` section. The release description and in-app update card use the same notes.
 
+## 1.0.57 - 2026-12-12
+
+- 新建笔记和空文件夹后，侧栏自动展开并定位；新笔记保持正文空白。
+- 大型笔记库的新建和删除只刷新受影响的路径，不再为每次操作重扫整个笔记库。
+- 笔记标题随编辑更新，后台同步文件名不会覆盖刚改好的标题。
+- 删除前等待保存，删除失败保留草稿；前进和后退不会打开已删笔记。
+
 ## 1.0.56 - 2026-12-11
 
 - 下载好的更新会等到你主动点“重启并安装”，普通退出不会安装。
