@@ -1,20 +1,58 @@
-name: Auris official macOS MCP window reproduction
+name: Auris macOS MCP installed five-candidate comparison
 on:
   push:
-    branches: [verify/auris-mcp-window-macos]
+    branches: [verify/auris-mcp-window-five]
 permissions:
   contents: read
 jobs:
   install:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [A, B, C, D, E]
+    name: Mac edition ${{ matrix.edition }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6751ebfe9127e5122731a46a151c2e2cfeb36823
+          path: source
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Build the pinned candidate without publishing
+        working-directory: source
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          NEXT_TELEMETRY_DISABLED: '1'
+          EDITION: ${{ matrix.edition }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6751ebfe9127e5122731a46a151c2e2cfeb36823
+          git apply --cached --binary "../.github/acceptance/mcp-$EDITION.patch"
+          if [[ "$EDITION" == A ]]; then
+            git apply --cached --binary ../.github/acceptance/mcp-A-lifecycle.patch
+            git apply --cached --binary ../.github/acceptance/mcp-D-singleflight.patch
+          elif [[ "$EDITION" == B ]]; then
+            git apply --cached --binary ../.github/acceptance/mcp-B-eof.patch
+          fi
+          git checkout-index -a -f
+          git diff --cached --check
+          git write-tree
+          npm ci
+          npm run quality:desktop-ipc
+          npm run desktop:island:build
+          npm run build
+          npm run desktop:assemble
+          npx --no-install electron-builder --mac dmg --arm64 --publish never --config.mac.identity=- --config.forceCodeSigning=false
       - name: Verify and install the public Auris Apple Silicon DMG
         shell: bash
         run: |
@@ -31,15 +69,36 @@ jobs:
           ditto "$mount/Auris.app" "$installed"
           codesign --verify --deep --strict "$installed"
           echo "AURIS_INSTALLED=$installed" >> "$GITHUB_ENV"
-      - name: Compare stdio invocation and ordinary window launch
+      - name: Install the candidate DMG and confirm the signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$PWD/source/release/Auris-1.0.58-arm64.dmg"
+          shasum -a 256 "$dmg"
+          mount="$RUNNER_TEMP/auris-mcp-candidate-mount"
+          installed="$RUNNER_TEMP/Auris candidate/Auris.app"
+          mkdir -p "$mount" "$(dirname "$installed")"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" >/dev/null' EXIT
+          ditto "$mount/Auris.app" "$installed"
+          codesign --verify --deep --strict "$installed"
+          echo "AURIS_CANDIDATE=$installed" >> "$GITHUB_ENV"
+      - name: Verify the genuine installed macOS start paths
         shell: bash
         run: |
           set -euo pipefail
           swiftc .github/acceptance/auris-mac-window-probe.swift -o "$RUNNER_TEMP/auris-mac-window-probe"
-          node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_INSTALLED" evidence baseline "$RUNNER_TEMP/auris-mac-window-probe"
+          node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_INSTALLED" evidence/baseline baseline "$RUNNER_TEMP/auris-mac-window-probe"
+          node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_CANDIDATE" evidence/candidate candidate "$RUNNER_TEMP/auris-mac-window-probe"
+          if [[ "${{ matrix.edition }}" == B ]]; then
+            env -u ELECTRON_RUN_AS_NODE "$AURIS_CANDIDATE/Contents/Resources/auris-notes-mcp" --health-check | tee evidence/managed-launcher.json
+            jq -e '.status=="ok" and (.tools | length==9)' evidence/managed-launcher.json
+          fi
+          cd source
+          node ../.github/acceptance/mcp-local-bridge-lifecycle.cjs "$AURIS_CANDIDATE/Contents/MacOS/Auris" "$AURIS_CANDIDATE/Contents/Resources/app.asar/electron/auris-notes-mcp-server.mjs" | tee ../evidence/local-bridge-stdio.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: auris-v1.0.58-mac-mcp-reproduction
+          name: auris-v1.0.58-mcp-${{ matrix.edition }}
           path: evidence/
           retention-days: 14

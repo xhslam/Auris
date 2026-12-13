@@ -1,0 +1,294 @@
+diff --git a/electron/auris-notes-mcp-server.mjs b/electron/auris-notes-mcp-server.mjs
+index 2321d6d..620c075 100644
+--- a/electron/auris-notes-mcp-server.mjs
++++ b/electron/auris-notes-mcp-server.mjs
+@@ -172,15 +172,22 @@ export class AurisNotesBridgeClient {
+     this.timeoutMs = timeoutMs;
+     this.WebSocketImpl = WebSocketImpl;
+     this.socket = null;
++    this.connecting = null;
++    this.disposed = false;
+     this.nextRequestId = 0;
+     this.pending = new Map();
+   }
+ 
+   async request(method, params, options) {
+-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+-      await this.connect();
++    // Parallel tool calls must share discovery and authentication. Otherwise a
++    // second socket can outlive stdio or send a request before auth completes.
++    if (!this.connecting && this.socket?.readyState !== WebSocket.OPEN) {
++      this.connecting = this.connect().catch((error) => {
++        this.close();
++        throw error;
++      }).finally(() => { this.connecting = null; });
+     }
+-
++    if (this.connecting) await this.connecting;
+     return this.send(method, params, options);
+   }
+ 
+@@ -196,11 +203,15 @@ export class AurisNotesBridgeClient {
+       );
+     }
+ 
++    if (this.disposed) throw new Error("Auris Notes MCP session closed.");
+     const socket = new this.WebSocketImpl(`ws://127.0.0.1:${discovery.port}/notes-mcp`);
+     this.socket = socket;
+     socket.on("message", (payload) => this.handleMessage(payload));
+-    socket.on("close", () => this.handleClose());
+-    socket.on("error", () => this.handleClose());
++    const disconnect = () => {
++      if (this.socket === socket) this.handleClose();
++    };
++    socket.on("close", disconnect);
++    socket.on("error", disconnect);
+ 
+     await new Promise((resolvePromise, rejectPromise) => {
+       const timer = setTimeout(() => {
+@@ -232,9 +243,15 @@ export class AurisNotesBridgeClient {
+     }
+   }
+ 
++  dispose() {
++    this.disposed = true;
++    this.close();
++  }
++
+   close() {
+     if (this.socket) {
+-      this.socket.close();
++      if (this.disposed) this.socket.terminate();
++      else this.socket.close();
+       this.socket = null;
+     }
+     this.rejectPending("Auris Notes MCP bridge connection closed.");
+@@ -565,7 +582,20 @@ async function main() {
+     return;
+   }
+ 
+-  const server = createAurisNotesMcpServer();
++  const bridge = new AurisNotesBridgeClient();
++  const server = createAurisNotesMcpServer(bridge);
++  // StdioServerTransport does not close a live desktop WebSocket on EOF.
++  const stop = (error) => {
++    if (error) process.exitCode = 1;
++    if (bridge.disposed) return;
++    bridge.dispose();
++    void server.close().catch(() => { process.exitCode = 1; });
++    process.stdin.pause();
++  };
++  process.stdin.once("end", stop);
++  process.stdin.once("close", stop);
++  process.stdin.on("error", stop);
++  process.stdout.on("error", stop);
+   await server.connect(new StdioServerTransport());
+ }
+ 
+diff --git a/electron/main.cjs b/electron/main.cjs
+index c903db3..cbee149 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -1,3 +1,17 @@
++// A stripped ELECTRON_RUN_AS_NODE must never turn an MCP retry into a
++// desktop launch (or wake the running instance). Match stale paths too,
++// but only the exact, application-owned path may be executed.
++if (process.argv.slice(1).some((arg) => /(?:^|[\\/])auris-notes-mcp-server\.mjs$/i.test(arg))) {
++  let status = 1;
++  try {
++    status = require("./mcp/headless-launch.cjs").launch(process);
++  } catch {
++    // No dialogs, protocol output or logging of client credentials on failure.
++  }
++  process.exit(status);
++  return;
++}
++
+ const { spawn } = require("node:child_process");
+ const crypto = require("node:crypto");
+ const fsSync = require("node:fs");
+diff --git a/electron/mcp/headless-launch.cjs b/electron/mcp/headless-launch.cjs
+new file mode 100644
+index 0000000..c1cbfeb
+--- /dev/null
++++ b/electron/mcp/headless-launch.cjs
+@@ -0,0 +1,33 @@
++const { spawnSync } = require("node:child_process");
++const fs = require("node:fs");
++const path = require("node:path");
++
++const script = path.join(__dirname, "..", "auris-notes-mcp-server.mjs");
++const childMarker = "--auris-mcp-headless-child";
++
++function launch({ argv, env, execPath }, spawn = spawnSync) {
++  const args = argv.slice(1);
++  // Do not resolve, stat, import or forward a user-provided path. The marker
++  // also bounds retries if Electron's RunAsNode fuse has been disabled.
++  if (args.includes(childMarker) || args.find((arg) => !arg.startsWith("-")) !== script) {
++    return 1;
++  }
++  if (!fs.lstatSync(script).isFile()) return 1;
++
++  const childEnv = { ...env, ELECTRON_RUN_AS_NODE: "1" };
++  delete childEnv.NODE_OPTIONS;
++  delete childEnv.NODE_PATH;
++  const childArgs = [script, childMarker];
++  if (args.includes("--health-check")) childArgs.push("--health-check");
++
++  // Stay before Electron's ready event for the whole session. Hand the
++  // protocol pipes directly to Node; no buffering or logging in the parent.
++  const result = spawn(execPath, childArgs, {
++    env: childEnv,
++    stdio: "inherit",
++    windowsHide: true,
++  });
++  return result.error ? 1 : result.status ?? 1;
++}
++
++module.exports = { launch };
+diff --git a/tests/unit/electron/auris-mcp-headless.test.ts b/tests/unit/electron/auris-mcp-headless.test.ts
+new file mode 100644
+index 0000000..463d7e9
+--- /dev/null
++++ b/tests/unit/electron/auris-mcp-headless.test.ts
+@@ -0,0 +1,140 @@
++import { EventEmitter } from "node:events";
++import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { createRequire } from "node:module";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { pathToFileURL } from "node:url";
++import { compileFunction } from "node:vm";
++import * as fc from "fast-check";
++import { describe, expect, it, vi } from "vitest";
++
++const require = createRequire(import.meta.url);
++const { launch } = require("../../../electron/mcp/headless-launch.cjs");
++const scriptName = "auris-notes-mcp-server.mjs";
++const script = resolve("electron", scriptName);
++const executable = "/Applications/Auris.app/Contents/MacOS/Auris";
++const seed = 675158;
++// Execute the actual CJS entrypoint, replacing its first desktop import with
++// a sentinel. A misplaced guard after any desktop side effect must fail.
++const entry = compileFunction(readFileSync(resolve("electron/main.cjs"), "utf8"), ["process", "require"]);
++
++function run(args: string[], result: "ok" | "throw" | "fail" | "signal" = "ok") {
++  const env = { AURIS_MCP_CLIENT_ID: "codex-cli", AURIS_MCP_CLIENT_TOKEN: "fixture", NODE_OPTIONS: "--inspect" };
++  const exit = vi.fn();
++  const desktop = Symbol("desktop");
++  const spawn = vi.fn(() => {
++    if (result === "throw") throw new Error("missing executable");
++    return { error: result === "fail", status: result === "signal" ? null : 0 };
++  });
++  try {
++    entry({ argv: [executable, ...args], execPath: executable, env, exit }, (id: string) => {
++      if (id !== "./mcp/headless-launch.cjs") throw desktop;
++      return { launch: (p: object) => launch(p, spawn) };
++    });
++  } catch (error) {
++    if (error !== desktop) throw error;
++    return { desktop: true, exit, spawn };
++  }
++  return { desktop: false, exit, spawn };
++}
++
++describe("legacy Auris MCP headless launch", () => {
++  it("dispatches only the bundled script; no shell, client arguments or Node injection", () => {
++    fc.assert(fc.property(fc.array(fc.string()), fc.boolean(), (extra, health) => {
++      const { desktop, exit, spawn } = run([script, ...extra, ...(health ? ["--health-check"] : [])]);
++      expect(desktop).toBe(false);
++      expect(exit).toHaveBeenCalledWith(0);
++      expect(spawn).toHaveBeenCalledExactlyOnceWith(
++        executable,
++        [script, "--auris-mcp-headless-child", ...(health ? ["--health-check"] : [])],
++        {
++          env: { AURIS_MCP_CLIENT_ID: "codex-cli", AURIS_MCP_CLIENT_TOKEN: "fixture", ELECTRON_RUN_AS_NODE: "1" },
++          stdio: "inherit",
++          windowsHide: true,
++        },
++      );
++    }), { seed, numRuns: 100 });
++  });
++
++  it("never executes stale, foreign, relative or similarly named aliases", () => {
++    fc.assert(fc.property(fc.string(), fc.constantFrom("/", "\\"), (prefix, slash) => {
++      const { desktop, exit, spawn } = run(["--silent", "stale" + prefix + slash + scriptName]);
++      expect(desktop).toBe(false);
++      expect(spawn).not.toHaveBeenCalled();
++      expect(exit).toHaveBeenCalledWith(1);
++    }), { seed, numRuns: 100 });
++    expect(run([scriptName]).exit).toHaveBeenCalledWith(1);
++    expect(run([script, "--auris-mcp-headless-child"]).spawn).not.toHaveBeenCalled();
++  });
++
++  it("never falls back to desktop on failure, bad stdio or a killed child", () => {
++    fc.assert(fc.property(fc.array(fc.string()), fc.constantFrom("throw", "fail", "signal") as fc.Arbitrary<"throw" | "fail" | "signal">,
++      (args, failure) => {
++        const { desktop, exit, spawn } = run([script, ...args], failure);
++        expect(desktop).toBe(false);
++        expect(spawn).toHaveBeenCalledOnce();
++        expect(exit).toHaveBeenCalledWith(1);
++      }), { seed, numRuns: 100 });
++  });
++
++  it("leaves desktop, Finder and ordinary Markdown arguments alone", () => {
++    expect(run([]).desktop).toBe(true);
++    fc.assert(fc.property(fc.string(), fc.constantFrom("md", "markdown", "mdown", "mkd", "mkdn", "mdx"),
++      (prefix, ext) => {
++        const { desktop, exit, spawn } = run(["-psn_0_42", prefix + "/" + scriptName + "." + ext]);
++        expect(desktop).toBe(true);
++        expect(exit).not.toHaveBeenCalled();
++        expect(spawn).not.toHaveBeenCalled();
++      }), { seed, numRuns: 100 });
++  });
++
++  it("uses one authenticated socket and stops pending work on EOF at each connection phase", async () => {
++    const { AurisNotesBridgeClient } = await import(pathToFileURL(script).href);
++    const dir = mkdtempSync(join(tmpdir(), "auris-headless-"));
++    const discoveryPath = join(dir, "discovery.json");
++    writeFileSync(discoveryPath, JSON.stringify({
++      version: 1, instance_id: "fixture", pid: process.pid, port: 7890, token: "dummy",
++    }));
++    try {
++      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }),
++        fc.constantFrom("discovery", "auth", "request", "done"), async (count, stopAt) => {
++          const methods: string[] = [];
++          let created = 0;
++          class FakeSocket extends EventEmitter {
++            readyState = 1;
++            constructor() {
++              super();
++              created++;
++              queueMicrotask(() => this.emit("open"));
++            }
++            terminate() {
++              this.emit("close");
++            }
++            send(line: string) {
++              const { id, method } = JSON.parse(line);
++              methods.push(method);
++              if ((method === "auth" && stopAt === "auth") || (method !== "auth" && stopAt === "request")) {
++                queueMicrotask(() => bridge.dispose());
++                return;
++              }
++              queueMicrotask(() => this.emit("message", JSON.stringify({ id, result: { ok: true } })));
++            }
++          }
++          const bridge = new AurisNotesBridgeClient({ discoveryPath, WebSocketImpl: FakeSocket });
++          const requests = Array.from({ length: count }, () => bridge.request("notes.mcp.session", {}));
++          if (stopAt === "discovery") bridge.dispose();
++          const results = await Promise.allSettled(requests);
++          bridge.dispose();
++          bridge.dispose();
++          expect(created).toBe(stopAt === "discovery" ? 0 : 1);
++          expect(methods.filter(m => m === "auth")).toHaveLength(created);
++          if (stopAt === "auth") expect(methods).toEqual(["auth"]);
++          expect(results.every(r => r.status === (stopAt === "done" ? "fulfilled" : "rejected"))).toBe(true);
++          expect(bridge.pending.size).toBe(0);
++          expect(bridge.socket).toBeNull();
++        }), { seed, numRuns: 40 });
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  });
++});

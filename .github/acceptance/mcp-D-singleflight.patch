@@ -1,0 +1,158 @@
+diff --git a/electron/auris-notes-mcp-server.mjs b/electron/auris-notes-mcp-server.mjs
+index 9d1f467..9cb33bc 100644
+--- a/electron/auris-notes-mcp-server.mjs
++++ b/electron/auris-notes-mcp-server.mjs
+@@ -173,15 +173,21 @@ export class AurisNotesBridgeClient {
+     this.WebSocketImpl = WebSocketImpl;
+     this.disposed = false;
+     this.socket = null;
++    this.connecting = null;
+     this.nextRequestId = 0;
+     this.pending = new Map();
+   }
+ 
+   async request(method, params, options) {
+-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+-      await this.connect();
++    // Parallel tool calls must share discovery and authentication. Otherwise a
++    // second socket can outlive stdio or send a request before auth completes.
++    if (!this.connecting && this.socket?.readyState !== WebSocket.OPEN) {
++      this.connecting = this.connect().catch((error) => {
++        this.close(true);
++        throw error;
++      }).finally(() => { this.connecting = null; });
+     }
+-
++    if (this.connecting) await this.connecting;
+     return this.send(method, params, options);
+   }
+ 
+@@ -203,9 +209,14 @@ export class AurisNotesBridgeClient {
+     }
+     const socket = new this.WebSocketImpl(`ws://127.0.0.1:${discovery.port}/notes-mcp`);
+     this.socket = socket;
+-    socket.on("message", (payload) => this.handleMessage(payload));
+-    socket.on("close", () => this.handleClose());
+-    socket.on("error", () => this.handleClose());
++    socket.on("message", (payload) => {
++      if (this.socket === socket) this.handleMessage(payload);
++    });
++    const disconnect = () => {
++      if (this.socket === socket) this.handleClose();
++    };
++    socket.on("close", disconnect);
++    socket.on("error", disconnect);
+ 
+     await new Promise((resolvePromise, rejectPromise) => {
+       const timer = setTimeout(() => {
+@@ -242,11 +253,11 @@ export class AurisNotesBridgeClient {
+     this.close();
+   }
+ 
+-  close() {
++  close(force = false) {
+     if (this.socket) {
+       // A disconnected client cannot use the bridge again; don't wait for a
+       // WebSocket close handshake from a desktop that may also be quitting.
+-      if (this.disposed && this.socket.terminate) this.socket.terminate();
++      if ((this.disposed || force) && this.socket.terminate) this.socket.terminate();
+       else this.socket.close();
+       this.socket = null;
+     }
+diff --git a/tests/unit/electron/auris-mcp-lifecycle.property.test.ts b/tests/unit/electron/auris-mcp-lifecycle.property.test.ts
+index e9e003d..1dfd757 100644
+--- a/tests/unit/electron/auris-mcp-lifecycle.property.test.ts
++++ b/tests/unit/electron/auris-mcp-lifecycle.property.test.ts
+@@ -1,5 +1,5 @@
+ import { spawn } from "node:child_process";
+-import { once } from "node:events";
++import { EventEmitter, once } from "node:events";
+ import { mkdtemp, rm, writeFile } from "node:fs/promises";
+ import { createRequire } from "node:module";
+ import { tmpdir } from "node:os";
+@@ -50,6 +50,56 @@ describe("MCP client disconnection", () => {
+     }
+   });
+ 
++  it("uses one authenticated socket and stops pending work on EOF at each connection phase", async () => {
++    const { AurisNotesBridgeClient } = await import(pathToFileURL(entry).href);
++    const dir = await mkdtemp(join(tmpdir(), "auris-headless-"));
++    const discoveryPath = join(dir, "discovery.json");
++    await writeFile(discoveryPath, JSON.stringify({
++      version: 1, instance_id: "fixture", pid: process.pid, port: 7890, token: "dummy",
++    }));
++    try {
++      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }),
++        fc.constantFrom("discovery", "auth", "denied", "request", "done"), async (count, stopAt) => {
++          const methods: string[] = [];
++          let created = 0;
++          class FakeSocket extends EventEmitter {
++            readyState = 1;
++            constructor() {
++              super();
++              created++;
++              queueMicrotask(() => this.emit("open"));
++            }
++            terminate() {
++              this.emit("close");
++            }
++            send(line: string) {
++              const { id, method } = JSON.parse(line);
++              methods.push(method);
++              if ((method === "auth" && stopAt === "auth") || (method !== "auth" && stopAt === "request")) {
++                queueMicrotask(() => bridge.dispose());
++                return;
++              }
++              queueMicrotask(() => this.emit("message", JSON.stringify({ id, result: { ok: stopAt !== "denied" } })));
++            }
++          }
++          const bridge = new AurisNotesBridgeClient({ discoveryPath, WebSocketImpl: FakeSocket });
++          const requests = Array.from({ length: count }, () => bridge.request("notes.mcp.session", {}));
++          if (stopAt === "discovery") bridge.dispose();
++          const results = await Promise.allSettled(requests);
++          bridge.dispose();
++          bridge.dispose();
++          expect(created).toBe(stopAt === "discovery" ? 0 : 1);
++          expect(methods.filter(m => m === "auth")).toHaveLength(created);
++          if (stopAt === "auth" || stopAt === "denied") expect(methods).toEqual(["auth"]);
++          expect(results.every(r => r.status === (stopAt === "done" ? "fulfilled" : "rejected"))).toBe(true);
++          expect(bridge.pending.size).toBe(0);
++          expect(bridge.socket).toBeNull();
++        }), { seed: 675158, numRuns: 64 });
++    } finally {
++      await rm(dir, { recursive: true, force: true });
++    }
++  });
++
+   it.each([true, false])("exits on real stdin EOF after bridge auth (authorized: %s)", async authorized => {
+     const dir = await mkdtemp(join(tmpdir(), "auris-mcp-eof-"));
+     const discoveryPath = join(dir, "mock-port");
+@@ -93,14 +143,21 @@ describe("MCP client disconnection", () => {
+         }) + "\n");
+         expect((await receive()).result.serverInfo.name).toBe("auris-notes");
+         child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+-        child.stdin.write(JSON.stringify({
+-          jsonrpc: "2.0", id: 2, method: "tools/call",
++        // One input chunk so the first tool requests race discovery and auth.
++        const burst = 8;
++        child.stdin.write(Array.from({ length: burst }, (_, i) => JSON.stringify({
++          jsonrpc: "2.0", id: i + 2, method: "tools/call",
+           params: { name: "auris_session", arguments: { action: "get_state" } },
+-        }) + "\n");
+-        const { result } = await receive();
+-        expect(methods).toEqual(authorized ? ["auth", "notes.mcp.session"] : ["auth"]);
+-        if (authorized) expect(result.structuredContent.result.vault).toBe("synthetic-only");
+-        else expect(result.isError).toBe(true);
++        }) + "\n").join(""));
++        const replies = new Set<number>();
++        for (let i = 0; i < burst; i++) {
++          const { id, result } = await receive();
++          replies.add(id);
++          if (authorized) expect(result.structuredContent.result.vault).toBe("synthetic-only");
++          else expect(result.isError).toBe(true);
++        }
++        expect(replies).toEqual(new Set(Array.from({ length: burst }, (_, i) => i + 2)));
++        expect(methods).toEqual(authorized ? ["auth", ...Array(burst).fill("notes.mcp.session")] : ["auth"]);
+         child.stdin.end();
+         expect(await exited).toEqual([0, null]);
+       } finally {

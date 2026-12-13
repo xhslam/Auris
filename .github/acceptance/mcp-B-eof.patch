@@ -1,0 +1,154 @@
+diff --git a/electron/auris-notes-mcp-server.mjs b/electron/auris-notes-mcp-server.mjs
+index 2321d6d..f014973 100644
+--- a/electron/auris-notes-mcp-server.mjs
++++ b/electron/auris-notes-mcp-server.mjs
+@@ -171,6 +171,7 @@ export class AurisNotesBridgeClient {
+     this.discoveryPath = discoveryPath;
+     this.timeoutMs = timeoutMs;
+     this.WebSocketImpl = WebSocketImpl;
++    this.disposed = false;
+     this.socket = null;
+     this.nextRequestId = 0;
+     this.pending = new Map();
+@@ -196,6 +197,11 @@ export class AurisNotesBridgeClient {
+       );
+     }
+ 
++    // EOF may have arrived while discovery was being read. A completed
++    // stdio session must never reopen its bridge or hold the process alive.
++    if (this.disposed) {
++      throw new AurisBridgeTransportError("CONNECTION_CLOSED", "Auris MCP session ended.");
++    }
+     const socket = new this.WebSocketImpl(`ws://127.0.0.1:${discovery.port}/notes-mcp`);
+     this.socket = socket;
+     socket.on("message", (payload) => this.handleMessage(payload));
+@@ -232,6 +238,11 @@ export class AurisNotesBridgeClient {
+     }
+   }
+ 
++  dispose() {
++    this.disposed = true;
++    this.close();
++  }
++
+   close() {
+     if (this.socket) {
+       this.socket.close();
+@@ -565,7 +576,13 @@ async function main() {
+     return;
+   }
+ 
+-  const server = createAurisNotesMcpServer();
++  const bridge = new AurisNotesBridgeClient();
++  const server = createAurisNotesMcpServer(bridge);
++  // The SDK consumes stdin data but doesn't release our WebSocket on EOF.
++  // Don't force-exit: stdout may still be flushing a response.
++  const endSession = () => bridge.dispose();
++  process.stdin.once("end", endSession);
++  process.stdin.once("close", endSession);
+   await server.connect(new StdioServerTransport());
+ }
+ 
+diff --git a/tests/unit/electron/auris-notes-mcp-server.test.ts b/tests/unit/electron/auris-notes-mcp-server.test.ts
+index 9dccfff..6e50219 100644
+--- a/tests/unit/electron/auris-notes-mcp-server.test.ts
++++ b/tests/unit/electron/auris-notes-mcp-server.test.ts
+@@ -1,10 +1,14 @@
++import { spawn } from "node:child_process";
++import { once } from "node:events";
+ import { mkdtemp, rm, writeFile } from "node:fs/promises";
+ import { createRequire } from "node:module";
+ import { tmpdir } from "node:os";
+ import { join, resolve } from "node:path";
++import { createInterface } from "node:readline";
+ import { pathToFileURL } from "node:url";
+ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
++import fc from "fast-check";
+ import WebSocket from "ws";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ 
+@@ -959,3 +963,83 @@ describe("Auris Notes MCP server", () => {
+     }
+   });
+ });
++
++describe("stdio MCP session lifetime", () => {
++  it("does not reopen the bridge when EOF races in-flight discovery reads", async () => {
++    const { AurisNotesBridgeClient } = await loadMcpServer();
++    const root = await mkdtemp(join(tmpdir(), "auris-mcp-eof-"));
++    try {
++      const discoveryPath = join(root, "discovery");
++      await writeFile(discoveryPath, JSON.stringify({
++        version: 1, pid: process.pid, instance_id: "test", port: 1234, token: "fixture",
++      }));
++      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), async count => {
++        const WebSocketImpl = vi.fn();
++        const bridge = new AurisNotesBridgeClient({ discoveryPath, WebSocketImpl });
++        const pending = Array.from({ length: count }, () => bridge.connect());
++        bridge.dispose();
++        bridge.dispose(); // stdin can emit both end and close.
++        const results = await Promise.allSettled(pending);
++        expect(results.every(r => r.status === "rejected" && r.reason.code === "CONNECTION_CLOSED")).toBe(true);
++        expect(WebSocketImpl).not.toHaveBeenCalled();
++      }), { numRuns: 20 });
++    } finally {
++      await rm(root, { recursive: true, force: true });
++    }
++  });
++
++  it("exits on stdin EOF after a real authenticated tool call, not only tools/list", async () => {
++    const root = await mkdtemp(join(tmpdir(), "auris-mcp-eof-"));
++    const discoveryPath = join(root, "discovery");
++    const writeDiscovery = vi.fn();
++    const verifyClientCredential = vi.fn(async () => ({
++      id: "codex-cli", kind: "installed-mcp-client", verified: true,
++    }));
++    const bridge = createNotesMcpBridge({
++      getWindow: () => ({
++        isDestroyed: () => false,
++        webContents: { send: (_: string, payload: { bridgeRequestId: string }) => {
++          bridge.resolveRequest(payload.bridgeRequestId, { tabs: [] });
++        } },
++      }),
++      verifyClientCredential, writeDiscovery,
++    });
++    try {
++      await bridge.start();
++      await writeFile(discoveryPath, writeDiscovery.mock.calls[0][0]);
++      const token = "a".repeat(64);
++      const child = spawn(process.execPath, [resolve("electron/auris-notes-mcp-server.mjs")], {
++        cwd: root,
++        env: { HOME: root, AURIS_NOTES_MCP_PORT_FILE: discoveryPath,
++          AURIS_MCP_CLIENT_ID: "codex-cli", AURIS_MCP_CLIENT_TOKEN: token },
++        timeout: 6000,
++      });
++      const closed = once(child, "close");
++      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
++      const nextResult = async () => {
++        const line = await lines.next();
++        if (line.done) throw new Error("MCP exited before the expected reply.");
++        return JSON.parse(line.value).result;
++      };
++      const send = (message: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
++      try {
++        send({ id: 1, method: "initialize", params: { protocolVersion: "2024-11-05",
++          capabilities: {}, clientInfo: { name: "stdio-eof", version: "1" } } });
++        expect((await nextResult()).serverInfo.name).toBe("auris-notes");
++        send({ method: "notifications/initialized" });
++        send({ id: 2, method: "tools/call", params: { name: "auris_session", arguments: { action: "get_state" } } });
++        expect((await nextResult()).structuredContent.result).toEqual({ tabs: [] });
++        expect(verifyClientCredential).toHaveBeenCalledWith(expect.objectContaining({
++          clientId: "codex-cli", clientToken: token,
++        }));
++        child.stdin.end();
++        expect(await closed).toEqual([0, null]);
++      } finally {
++        if (child.exitCode === null && child.signalCode === null) child.kill();
++      }
++    } finally {
++      bridge.close();
++      await rm(root, { recursive: true, force: true });
++    }
++  }, 10_000);
++});

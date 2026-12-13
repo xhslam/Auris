@@ -1,0 +1,332 @@
+diff --git a/electron-builder.yml b/electron-builder.yml
+index 526449a..41ea826 100644
+--- a/electron-builder.yml
++++ b/electron-builder.yml
+@@ -77,6 +77,8 @@ mac:
+       role: Editor
+       rank: Alternate
+   extraResources:
++    - from: scripts/auris-notes-mcp.sh
++      to: auris-notes-mcp
+     - from: build/native/desktop-island/${arch}/AurisDesktopIslandHelper
+       to: native/desktop-island/AurisDesktopIslandHelper
+   # zip 是 macOS 自动更新的必需产物：electron-updater 在 mac 上只能从 zip
+diff --git a/electron/auris-mcp-installer.cjs b/electron/auris-mcp-installer.cjs
+index 032e7e2..3baf762 100644
+--- a/electron/auris-mcp-installer.cjs
++++ b/electron/auris-mcp-installer.cjs
+@@ -109,11 +109,13 @@ function findClientDefinition(clientId, options) {
+   return definition;
+ }
+ 
+-function isOwnedScriptArgument(value) {
+-  return (
+-    typeof value === "string" &&
+-    path.basename(value) === "auris-notes-mcp-server.mjs"
+-  );
++function userArgs(args) {
++  // Only argv[0] is the generated script. Preserve user-supplied argument
++  // values later in the list even when they share the script's basename.
++  return typeof args[0] === "string" &&
++    path.basename(args[0]) === "auris-notes-mcp-server.mjs"
++    ? args.slice(1)
++    : args;
+ }
+ 
+ function buildServerEntry(
+@@ -133,7 +135,7 @@ function buildServerEntry(
+     ...existing,
+     args: [
+       serverScriptPath,
+-      ...existingArgs.filter((argument) => !isOwnedScriptArgument(argument)),
++      ...userArgs(existingArgs),
+     ],
+     command: execPath,
+     env: {
+@@ -154,7 +156,6 @@ function buildOpencodeServerEntry(
+       ? existingEntry
+       : {};
+   const existingCmd = Array.isArray(existing.command) ? existing.command : [];
+-  const userArgs = existingCmd.slice(1).filter((arg) => !isOwnedScriptArgument(arg));
+   const existingEnv =
+     existing.environment && typeof existing.environment === "object" && !Array.isArray(existing.environment)
+       ? existing.environment
+@@ -162,7 +163,7 @@ function buildOpencodeServerEntry(
+   return {
+     ...existing,
+     type: "local",
+-    command: [execPath, serverScriptPath, ...userArgs],
++    command: [execPath, serverScriptPath, ...userArgs(existingCmd.slice(1))],
+     enabled: existing.enabled ?? true,
+     environment: {
+       ...existingEnv,
+@@ -187,7 +188,7 @@ function isEntryCurrent(entry, { execPath, serverScriptPath }, format = "json")
+         : {};
+     return (
+       cmd[0] === execPath &&
+-      cmd.includes(serverScriptPath) &&
++      cmd[1] === serverScriptPath &&
+       typeof envObj[CLIENT_ID_ENV] === "string" &&
+       envObj[CLIENT_ID_ENV].length > 0 &&
+       typeof envObj[CLIENT_TOKEN_ENV] === "string" &&
+@@ -198,7 +199,7 @@ function isEntryCurrent(entry, { execPath, serverScriptPath }, format = "json")
+   const args = Array.isArray(entry.args) ? entry.args : [];
+   return (
+     entry.command === execPath &&
+-    args.includes(serverScriptPath) &&
++    args[0] === serverScriptPath &&
+     typeof entry.env?.[CLIENT_ID_ENV] === "string" &&
+     entry.env[CLIENT_ID_ENV].length > 0 &&
+     typeof entry.env?.[CLIENT_TOKEN_ENV] === "string" &&
+diff --git a/electron/auris-mcp-launch.cjs b/electron/auris-mcp-launch.cjs
+new file mode 100644
+index 0000000..ed427c3
+--- /dev/null
++++ b/electron/auris-mcp-launch.cjs
+@@ -0,0 +1,47 @@
++"use strict";
++
++const path = require("node:path").posix;
++
++// Only switch modes for the exact pair of executable and server in our own
++// installed Mac bundle. Never resolve a path supplied on the command line.
++function macMcpLauncher(runtime = process, electronDir = __dirname) {
++  const { platform, defaultApp, resourcesPath, execPath } = runtime;
++  if (platform !== "darwin" || defaultApp || !resourcesPath ||
++      !path.isAbsolute(resourcesPath) ||
++      path.join(resourcesPath, "app.asar", "electron") !== electronDir ||
++      path.join(resourcesPath, "..", "MacOS", "Auris") !== execPath) {
++    return null;
++  }
++  return path.join(resourcesPath, "auris-notes-mcp");
++}
++
++// A pre-upgrade MCP client may still invoke the GUI binary directly, having
++// filtered ELECTRON_RUN_AS_NODE. Re-enter the bundled Node runtime before
++// Electron takes a GUI instance lock or registers any desktop listeners.
++function handleLegacyMacMcp(runtime = process, electronDir = __dirname) {
++  if (!macMcpLauncher(runtime, electronDir)) return false;
++  const script = path.join(electronDir, "auris-notes-mcp-server.mjs");
++  if (runtime.argv[1] !== script) return false;
++
++  if (runtime.env.AURIS_MCP_HANDOFF !== "1" && runtime.env.ELECTRON_RUN_AS_NODE !== "1") {
++    const env = { ...runtime.env, AURIS_MCP_HANDOFF: "1", ELECTRON_RUN_AS_NODE: "1" };
++    delete env.NODE_OPTIONS;
++    delete env.NODE_PATH;
++    delete env.ELECTRON_NO_ASAR;
++    const args = [script];
++    if (runtime.argv.includes("--health-check")) args.push("--health-check");
++    try {
++      // Keep the client's PID, stdin, stdout and EOF semantics. No shell,
++      // caller-selected script, forwarded Electron switches or user-data I/O.
++      runtime.execve(runtime.execPath, [runtime.execPath, ...args], env);
++    } catch {
++      // Never fall through to the desktop or print arguments/credentials.
++    }
++  }
++
++  runtime.stderr.write("[Auris MCP] Could not start the bundled stdio server.\n");
++  runtime.exit(1);
++  return true;
++}
++
++module.exports = { handleLegacyMacMcp, macMcpLauncher };
+diff --git a/electron/main.cjs b/electron/main.cjs
+index c903db3..ac82b4b 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -1,3 +1,6 @@
++const { handleLegacyMacMcp, macMcpLauncher } = require("./auris-mcp-launch.cjs");
++if (handleLegacyMacMcp()) return;
++
+ const { spawn } = require("node:child_process");
+ const crypto = require("node:crypto");
+ const fsSync = require("node:fs");
+@@ -2622,7 +2625,7 @@ async function updateNotesMcpPolicy(policyPatch) {
+ function getMcpInstallerOptions() {
+   return {
+     credentialStore: getMcpClientCredentialStore(),
+-    execPath: process.execPath,
++    execPath: macMcpLauncher() ?? process.execPath,
+     serverScriptPath: path.join(__dirname, "auris-notes-mcp-server.mjs"),
+   };
+ }
+diff --git a/scripts/auris-notes-mcp.sh b/scripts/auris-notes-mcp.sh
+new file mode 100755
+index 0000000..0647ffc
+--- /dev/null
++++ b/scripts/auris-notes-mcp.sh
+@@ -0,0 +1,12 @@
++#!/bin/sh
++# Installed as Contents/Resources/auris-notes-mcp. An MCP host can discard
++# ELECTRON_* before launch; set Node mode here, immediately before exec.
++set -eu
++case "$0" in /*) ;; *) exit 64 ;; esac
++resources=${0%/*}
++script="$resources/app.asar/electron/auris-notes-mcp-server.mjs"
++[ "${1-}" = "$script" ] || exit 64
++shift
++unset NODE_OPTIONS NODE_PATH ELECTRON_NO_ASAR
++export ELECTRON_RUN_AS_NODE=1 AURIS_MCP_HANDOFF=1
++exec "$resources/../MacOS/Auris" "$script" "$@"
+diff --git a/tests/unit/electron/auris-mcp-launch.test.ts b/tests/unit/electron/auris-mcp-launch.test.ts
+new file mode 100644
+index 0000000..ed09bc4
+--- /dev/null
++++ b/tests/unit/electron/auris-mcp-launch.test.ts
+@@ -0,0 +1,155 @@
++import { spawnSync } from "node:child_process";
++import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { createRequire } from "node:module";
++import { tmpdir } from "node:os";
++import { join, posix, resolve } from "node:path";
++import fc from "fast-check";
++import { parse, stringify } from "smol-toml";
++import { describe, expect, it, vi } from "vitest";
++
++const require = createRequire(import.meta.url);
++const { handleLegacyMacMcp, macMcpLauncher } = require("../../../electron/auris-mcp-launch.cjs");
++const installer = require("../../../electron/auris-mcp-installer.cjs");
++const server = "auris-notes-mcp-server.mjs";
++const name = fc.array(fc.constantFrom("A", " ", "$", "新", "😀", "é", "#", "'", ";", "("), {
++  minLength: 1, maxLength: 14,
++}).map(chars => chars.join(""));
++
++function fixture(dir: string) {
++  const resourcesPath = posix.join(dir, "Auris.app/Contents/Resources");
++  const execPath = posix.join(resourcesPath, "../MacOS/Auris");
++  const electronDir = posix.join(resourcesPath, "app.asar/electron");
++  const script = posix.join(electronDir, server);
++  const launcher = posix.join(resourcesPath, "auris-notes-mcp");
++  const runtime = {
++    argv: [execPath, script], platform: "darwin", resourcesPath, execPath,
++    env: {
++      AURIS_MCP_CLIENT_ID: "codex-cli", AURIS_MCP_CLIENT_TOKEN: "1234".repeat(16),
++      NODE_OPTIONS: "--require=/nonexistent", NODE_PATH: "/tmp", ELECTRON_NO_ASAR: "1",
++    },
++    execve: vi.fn(), exit: vi.fn(), stderr: { write: vi.fn() },
++  };
++  return { runtime, script, launcher, electronDir };
++}
++
++describe("Auris bundled MCP entry", () => {
++  it("never diverts desktop, other bundles, dev, lookalikes or misplaced arguments", () => {
++    fc.assert(fc.property(name, fc.array(fc.string(), { maxLength: 4 }), (label, extra) => {
++      const { runtime, script, electronDir, launcher } = fixture("/Applications/" + label);
++      expect(macMcpLauncher(runtime, electronDir)).toBe(launcher);
++      for (const args of [[], ["note.md"], ["--dev", script], ["/other/" + server],
++        [script + ".md"], [electronDir + "/../electron/" + server], ["--", ...extra, script]]) {
++        expect(handleLegacyMacMcp({ ...runtime, argv: [runtime.execPath, ...args] }, electronDir)).toBe(false);
++      }
++      for (const change of [{ platform: "win32" }, { defaultApp: true }, { execPath: "/other/Auris" },
++        { resourcesPath: "/other/Contents/Resources" }]) {
++        expect(handleLegacyMacMcp({ ...runtime, ...change }, electronDir)).toBe(false);
++      }
++      expect(runtime.execve).not.toHaveBeenCalled();
++      expect(runtime.exit).not.toHaveBeenCalled();
++    }));
++  });
++
++  it("hands off exactly once, never forwards Node options, and fails closed on exec failure", () => {
++    fc.assert(fc.property(name, fc.boolean(), (label, check) => {
++      const { runtime, script, electronDir } = fixture("/Applications/" + label);
++      runtime.argv.push("--require", "/foreign/" + server, "--dev", "-e", label);
++      if (check) runtime.argv.push("--health-check");
++      runtime.execve.mockImplementation(() => { throw Error(runtime.env.AURIS_MCP_CLIENT_TOKEN); });
++      expect(handleLegacyMacMcp(runtime, electronDir)).toBe(true);
++      const args = [runtime.execPath, script];
++      if (check) args.push("--health-check");
++      expect(runtime.execve).toHaveBeenCalledExactlyOnceWith(runtime.execPath, args, {
++        AURIS_MCP_HANDOFF: "1", ELECTRON_RUN_AS_NODE: "1",
++        AURIS_MCP_CLIENT_ID: "codex-cli", AURIS_MCP_CLIENT_TOKEN: runtime.env.AURIS_MCP_CLIENT_TOKEN,
++      });
++      expect(handleLegacyMacMcp({ ...runtime, env: { AURIS_MCP_HANDOFF: "1" } }, electronDir)).toBe(true);
++      expect(runtime.execve).toHaveBeenCalledTimes(1);
++      expect(runtime.exit).toHaveBeenCalledWith(1);
++      expect(JSON.stringify(runtime.stderr.write.mock.calls)).not.toContain(runtime.env.AURIS_MCP_CLIENT_TOKEN);
++    }));
++  });
++
++  it.each(["codex-cli", "grok", "opencode", "claude-desktop", "claude-code", "antigravity"])(
++    "%s migrates only on explicit repair; credentials, flags, other servers and disabled state survive",
++    async (id) => {
++      await fc.assert(fc.asyncProperty(name, async (label) => {
++        const home = mkdtempSync(join(tmpdir(), "auris-mcp-entry-"));
++        try {
++          const { runtime, script, launcher } = fixture("/Applications/" + label);
++          const old = { home, platform: "darwin", env: {}, execPath: runtime.execPath, serverScriptPath: script };
++          const current = { ...old, execPath: launcher };
++          const { configPath } = await installer.installMcpClient(id, old);
++          const toml = configPath.endsWith(".toml");
++          const arrayCmd = id === "opencode";
++          const root = toml ? "mcp_servers" : arrayCmd ? "mcp" : "mcpServers";
++          const envKey = arrayCmd ? "environment" : "env";
++          const read = () => (toml ? parse : JSON.parse)(readFileSync(configPath, "utf8"));
++          const write = (data: object) => writeFileSync(configPath, (toml ? stringify : JSON.stringify)(data));
++          const status = async () => (await installer.listMcpClients(current))
++            .find((c: { id: string }) => c.id === id).status;
++          const settings = read();
++          settings[root].other = { command: "custom" };
++          const entry = settings[root]["auris-notes"];
++          const extra = ["--user-option", "/path/" + server, label];
++          (arrayCmd ? entry.command : entry.args).push(...extra);
++          entry.enabled = false;
++          entry[envKey].CUSTOM = label;
++          write(settings);
++          const original = readFileSync(configPath, "utf8");
++          expect(await status()).toBe("outdated");
++          expect(readFileSync(configPath, "utf8")).toBe(original);
++          const { backupPath } = await installer.installMcpClient(id, current);
++          expect(readFileSync(backupPath, "utf8")).toBe(original);
++          const fresh = read();
++          const migrated = fresh[root]["auris-notes"];
++          expect(fresh[root].other).toEqual(settings[root].other);
++          expect(migrated[envKey]).toEqual(entry[envKey]);
++          expect(migrated.enabled).toBe(false);
++          expect(arrayCmd ? migrated.command : [migrated.command, ...migrated.args])
++            .toEqual([launcher, script, ...extra]);
++          expect(await status()).toBe("connected");
++          expect((await installer.installMcpClient(id, current)).backupPath).toBeNull();
++          const args = arrayCmd ? migrated.command : migrated.args;
++          const index = arrayCmd ? 1 : 0;
++          args.splice(index, 0, "--require");
++          write(fresh);
++          expect(await status()).toBe("outdated");
++          args.splice(index, 1);
++          migrated[envKey].AURIS_MCP_CLIENT_TOKEN = "f".repeat(64);
++          write(fresh);
++          expect(await status()).toBe("outdated");
++        } finally {
++          rmSync(home, { recursive: true, force: true });
++        }
++      }), { numRuns: 3 });
++    },
++  );
++
++  it.skipIf(process.platform === "win32")("runs the package launcher with a filtered environment and handles EOF", () => {
++    const home = mkdtempSync(join(tmpdir(), "Auris 新 $ (test) "));
++    try {
++      const { runtime, script, launcher } = fixture(home);
++      const source = resolve("scripts/auris-notes-mcp.sh");
++      expect(statSync(source).mode & 0o111).not.toBe(0);
++      mkdirSync(posix.dirname(script), { recursive: true });
++      mkdirSync(posix.dirname(runtime.execPath), { recursive: true });
++      copyFileSync(source, launcher);
++      writeFileSync(runtime.execPath, '#!/bin/sh\nexec "$TEST_NODE" "$@"\n', { mode: 0o755 });
++      writeFileSync(script, [
++        'import { readFileSync } from "node:fs";',
++        'if (process.env.ELECTRON_RUN_AS_NODE !== "1" || process.env.NODE_OPTIONS) process.exit(2);',
++        'process.stdout.write(readFileSync(0));',
++      ].join("\n"));
++      const opts = { env: { TEST_NODE: process.execPath, NODE_OPTIONS: "--require=/missing" },
++        encoding: "utf8" as const, input: "one\ntwo\n", timeout: 3000 };
++      const result = spawnSync(launcher, [script], opts);
++      expect(result.status).toBe(0);
++      expect(result.stdout).toBe(opts.input);
++      expect(result.stderr).toBe("");
++      expect(spawnSync(launcher, ["/other/" + server], opts).status).toBe(64);
++    } finally {
++      rmSync(home, { recursive: true, force: true });
++    }
++  });
++});

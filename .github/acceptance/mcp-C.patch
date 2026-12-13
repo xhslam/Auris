@@ -1,0 +1,229 @@
+diff --git a/electron/auris-notes-mcp-server.mjs b/electron/auris-notes-mcp-server.mjs
+index 2321d6d..2b8b64c 100644
+--- a/electron/auris-notes-mcp-server.mjs
++++ b/electron/auris-notes-mcp-server.mjs
+@@ -546,9 +546,11 @@ export function createAurisNotesMcpServer(bridge = new AurisNotesBridgeClient())
+   return server;
+ }
+ 
+-async function main() {
++export async function runAurisNotesMcp({
++  stdin = process.stdin, stdout = process.stdout, bridge = new AurisNotesBridgeClient(),
++} = {}) {
+   if (process.argv.includes("--health-check")) {
+-    process.stdout.write(`${JSON.stringify({
++    await new Promise((done) => stdout.write(`${JSON.stringify({
+       status: "ok",
+       tools: [
+         "auris_session",
+@@ -561,17 +563,36 @@ async function main() {
+         "auris_review_read",
+         "auris_review",
+       ],
+-    })}\n`);
++    })}\n`, done));
+     return;
+   }
+ 
+-  const server = createAurisNotesMcpServer();
+-  await server.connect(new StdioServerTransport());
++  const server = createAurisNotesMcpServer(bridge);
++  // SDK stdio does not close on EOF. Once a real tool has connected, its
++  // bridge WebSocket (and in the fallback, Electron) would keep running.
++  const ended = Promise.withResolvers();
++  stdin.once("end", ended.resolve);
++  stdin.once("close", ended.resolve);
++  stdin.once("error", ended.reject);
++  stdout.once("error", ended.reject);
++  server.server.onclose = ended.resolve;
++  try {
++    await Promise.all([server.connect(new StdioServerTransport(stdin, stdout)), ended.promise]);
++  } finally {
++    stdin.off("end", ended.resolve);
++    stdin.off("close", ended.resolve);
++    stdin.off("error", ended.reject);
++    stdout.off("error", ended.reject);
++    // Let replies queued in the same turn as the last input reach stdout.
++    await new Promise((done) => setImmediate(done));
++    bridge.close();
++    await server.close();
++  }
+ }
+ 
+ const currentFile = fileURLToPath(import.meta.url);
+-if (process.argv[1] && resolve(process.argv[1]) === currentFile) {
+-  main().catch((error) => {
++if (process.type !== "browser" && process.argv[1] && resolve(process.argv[1]) === currentFile) {
++  runAurisNotesMcp().catch((error) => {
+     process.stderr.write(`[Auris MCP] ${errorMessage(error)}\n`);
+     process.exitCode = 1;
+   });
+diff --git a/electron/main.cjs b/electron/main.cjs
+index c903db3..8d4c569 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -1,3 +1,10 @@
++// Some MCP clients drop ELECTRON_RUN_AS_NODE. Only the exact first argument
++// emitted by our installer may opt out of desktop startup. Never load argv.
++if (process.argv[1] === require("node:path").join(__dirname, "auris-notes-mcp-server.mjs")) {
++  void require("./mcp/headless-entry.cjs").runHeadless(require("electron").app);
++  return;
++}
++
+ const { spawn } = require("node:child_process");
+ const crypto = require("node:crypto");
+ const fsSync = require("node:fs");
+diff --git a/electron/mcp/headless-entry.cjs b/electron/mcp/headless-entry.cjs
+new file mode 100644
+index 0000000..3040db7
+--- /dev/null
++++ b/electron/mcp/headless-entry.cjs
+@@ -0,0 +1,34 @@
++const { mkdtempSync, rmSync } = require("node:fs");
++const { tmpdir } = require("node:os");
++const { join } = require("node:path");
++
++// Legacy clients already point at the app executable. If their environment
++// gets filtered, serve stdio in this process, without loading any desktop code.
++async function runHeadless(app) {
++  let status = 1;
++  try {
++    if (process.platform === "darwin") app.setActivationPolicy("prohibited");
++    app.disableHardwareAcceleration();
++    // Chromium still starts in browser mode; never share the desktop profile
++    // with it or another simultaneous MCP client. Bridge discovery uses HOME.
++    const profile = mkdtempSync(join(tmpdir(), "auris-mcp-"));
++    process.once("exit", () => {
++      try {
++        rmSync(profile, { recursive: true, force: true });
++      } catch {
++        // Chromium can still be releasing temporary files at shutdown.
++      }
++    });
++    app.setPath("userData", profile);
++    app.setPath("sessionData", profile);
++    const { runAurisNotesMcp } = await import("../auris-notes-mcp-server.mjs");
++    await runAurisNotesMcp();
++    status = 0;
++  } catch {
++    process.stderr.write("[Auris MCP] Could not run the bundled stdio server.\n");
++  } finally {
++    app.exit(status);
++  }
++}
++
++module.exports = { runHeadless };
+diff --git a/tests/unit/electron/mcp-stdio-startup.property.test.ts b/tests/unit/electron/mcp-stdio-startup.property.test.ts
+new file mode 100644
+index 0000000..2574e40
+--- /dev/null
++++ b/tests/unit/electron/mcp-stdio-startup.property.test.ts
+@@ -0,0 +1,108 @@
++import { once } from "node:events";
++import { readFileSync } from "node:fs";
++import { resolve, posix, win32 } from "node:path";
++import { PassThrough } from "node:stream";
++import { pathToFileURL } from "node:url";
++import { compileFunction } from "node:vm";
++import fc from "fast-check";
++import { describe, expect, it, vi } from "vitest";
++
++const script = "auris-notes-mcp-server.mjs";
++const main = compileFunction(
++  readFileSync(resolve("electron/main.cjs"), "utf8"), ["process", "__dirname", "require"],
++);
++
++// Execute the shipped entry up to its first desktop dependency. Any other
++// import (including an argument-derived path) or Electron API is unexpected.
++function launch(paths: typeof posix, dir: string, args: string[], env: object) {
++  const runHeadless = vi.fn();
++  const app = Object.freeze({});
++  const desktop = Symbol("desktop");
++  function load(name: string) {
++    switch (name) {
++      case "node:path": return paths;
++      case "electron": return { app };
++      case "./mcp/headless-entry.cjs": return { runHeadless };
++      case "node:child_process": throw desktop;
++      default: throw Error(`Unexpected startup module ${name}`);
++    }
++  }
++  try {
++    main({ argv: ["Auris", ...args], env }, dir, load);
++  } catch (error) {
++    if (error !== desktop) throw error;
++    expect(runHeadless).not.toHaveBeenCalled();
++    return "desktop";
++  }
++  expect(runHeadless).toHaveBeenCalledExactlyOnceWith(app);
++  return "stdio";
++}
++
++describe("Auris launcher and MCP lifecycle", () => {
++  it("routes only the installed entry in first position, even if a host strips the env", () => {
++    fc.assert(fc.property(
++      fc.boolean(), fc.stringMatching(/^[a-zA-Z0-9 _-]{1,24}$/),
++      fc.array(fc.string(), { maxLength: 5 }), fc.boolean(),
++      (windows, name, suffix, withCredentials) => {
++        const paths = windows ? win32 : posix;
++        const root = windows ? "C:\\Program Files" : "/Applications";
++        const dir = paths.join(root, "笔记 " + name, "Auris.app", "Contents", "Resources", "app.asar", "electron");
++        const entry = paths.join(dir, script);
++        const env = withCredentials ? { AURIS_MCP_CLIENT_ID: "codex", AURIS_MCP_CLIENT_TOKEN: "test" } : {};
++        expect(launch(paths, dir, [entry, ...suffix], env)).toBe("stdio");
++        for (const args of [
++          [], ["--health-check"], ["--dev", entry], ["notes.md", entry],
++          [script], [paths.join(root, script)], [entry + ".md"], [entry + ".bak"],
++          [paths.join(dir, "other.mjs")], ["file://" + entry],
++        ]) expect(launch(paths, dir, args, env)).toBe("desktop");
++      },
++    ), { numRuns: 100 });
++  });
++
++  it("serves one JSON-RPC stream through arbitrary input splits and closes the live bridge once", async () => {
++    const { runAurisNotesMcp } = await import(pathToFileURL(resolve("electron", script)).href);
++    await fc.assert(fc.asyncProperty(
++      fc.integer({ min: 1, max: 100 }), fc.constantFrom("end", "close", "error", "broken-output"),
++      fc.integer({ min: 1, max: 10000 }),
++      async (width, ending, firstId) => {
++        const stdin = new PassThrough();
++        const stdout = new PassThrough();
++        const bridge = { request: vi.fn(async () => ({ tabs: [] })), close: vi.fn() };
++        const session = runAurisNotesMcp({ stdin, stdout, bridge });
++        const send = (data: object) => {
++          const bytes = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
++          for (let i = 0; i < bytes.length; i += width) stdin.write(bytes.subarray(i, i + width));
++        };
++        const request = async (id: number, method: string, params: object) => {
++          const response = once(stdout, "data");
++          send({ id, method, params });
++          const [data] = await response;
++          const message = JSON.parse(data.toString());
++          expect(message).toMatchObject({ id, jsonrpc: "2.0" });
++          expect(message.error).toBeUndefined();
++          return message.result;
++        };
++        const init = await request(firstId, "initialize", {
++          protocolVersion: "2024-11-05", clientInfo: { name: "测试", version: "1" }, capabilities: {},
++        });
++        expect(init.serverInfo.name).toBe("auris-notes");
++        send({ method: "notifications/initialized" });
++        await request(firstId + 1, "tools/call", { name: "auris_session", arguments: { action: "get_state" } });
++        expect(bridge.request).toHaveBeenCalledOnce();
++        expect(bridge.close).not.toHaveBeenCalled();
++        if (ending === "error" || ending === "broken-output") {
++          (ending === "error" ? stdin : stdout).emit("error", new Error("pipe closed"));
++          await expect(session).rejects.toThrow("pipe closed");
++        } else {
++          if (ending === "end") stdin.end();
++          else stdin.destroy();
++          await session;
++        }
++        expect(bridge.close).toHaveBeenCalledOnce();
++        expect(stdin.listenerCount("data")).toBe(0);
++        expect(stdin.listenerCount("error")).toBe(0);
++        expect(stdout.listenerCount("error")).toBe(0);
++      },
++    ), { numRuns: 24 });
++  });
++});
