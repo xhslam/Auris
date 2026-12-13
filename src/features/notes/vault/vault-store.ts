@@ -11,7 +11,7 @@ import {
   VAULT_READ_CONCURRENCY,
   mapWithConcurrency,
 } from "@/features/notes/vault/map-with-concurrency";
-import { sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
+import { insertVaultEntries, sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
 import {
   getVaultParentPath,
   isHiddenVaultPath,
@@ -457,8 +457,12 @@ export function createVaultStore(
       } else changes.set(path, null);
     }
     const removed = new Set(fetched.filter(({ entry }) => !entry).map(({ path }) => path));
+    // Deleting one ordinary file cannot remove descendants. A directory
+    // boundary must include the slash ("notes" must never match "notes2").
+    const removedPrefixes = [...removed].filter((path) => lookup(path)?.kind !== "file").map((path) => path + "/");
     const removedAncestor = (path: string) => {
-      if (!removed.size) return false;
+      if (!removedPrefixes.length) return false;
+      if (removedPrefixes.length <= 16) return removedPrefixes.some((prefix) => path.startsWith(prefix));
       for (let parent = getVaultParentPath(path); parent; parent = getVaultParentPath(parent)) {
         if (removed.has(parent)) return true;
       }
@@ -476,8 +480,9 @@ export function createVaultStore(
       // reconciliation, not silently replacing the subtree with an empty one.
       const observed = new Set(children.map((child) => normalizeVaultPath(`${path}/${child}`)));
       if ([...observed].some((child) => !resultingEntry(child))) return null;
+      const prefix = path + "/";
       for (const previous of snapshot.entries) {
-        if (getVaultParentPath(previous.path) === path &&
+        if (previous.path.startsWith(prefix) && getVaultParentPath(previous.path) === path &&
             resultingEntry(previous.path) && !observed.has(previous.path)) return null;
       }
       for (const [changedPath, entry] of changes) {
@@ -512,14 +517,50 @@ export function createVaultStore(
       }
     }
     loaded.forEach(storeLoadedEntry);
-    let entries = snapshot.entries.flatMap((entry) => {
-      const next = resultingEntry(entry.path);
-      return next ? [next] : [];
-    });
-    if (changedShape) entries = sortVaultEntries([...entries, ...fetched.flatMap(({ path, entry }) =>
-      entry && !lookup(path) ? [changes.get(path)!] : [])]);
+    // Unchanged rows are already sorted. Avoid splitting every path and
+    // sorting the entire Vault on every single-file create or trash.
+    const additions: VaultEntry[] = [];
+    let entries = snapshot.entries.slice();
+    for (const [path, entry] of changes) {
+      if (!entry) continue;
+      const index = entryPositions.get(path);
+      if (index === undefined) additions.push(entry);
+      else entries[index] = entry;
+    }
+    if (removed.size) entries = entries.filter(({ path }) => !removed.has(path) && !removedAncestor(path));
+    if (additions.length) entries = insertVaultEntries(entries, additions);
     fullyIndexed = entries.every((entry) => !isEditableFile(entry) || documentCache.has(entry.path));
     return publish(entries);
+  }
+
+  // An external add may be the only half of a rename reported by fs.watch.
+  // Keep an authoritative names walk in that case, but a cold 10k tree
+  // doesn't need 10k stat calls. Re-check *all* previously known metadata,
+  // hydrated notes, and named paths. Manual refresh and full rebuild keep
+  // their complete metadata; never trust a partial probe on error.
+  async function listAfterWatch(root: string, options: VaultRefreshOptions): Promise<VaultEntry[] | null> {
+    const statEntry = client.statEntry;
+    if (!statEntry || !options.changedPaths?.length || options.forceReload || options.loadAll ||
+        snapshot.entries.length < 512 || documentCache.size > 64) return null;
+    const check = new Set([...documentCache.keys(), ...options.changedPaths.map(normalizeVaultPath),
+      ...(options.eagerPaths ?? []).map(normalizeVaultPath)]);
+    for (const entry of snapshot.entries) {
+      if (entry.kind === "file" && (entry.size !== null || entry.mtime !== null)) check.add(entry.path);
+      if (check.size > 64) return null;
+    }
+
+    const listing = await client.listEntries(root, "names-only");
+    requireSameRoot(root);
+    const probes = listing.filter((entry) => check.has(entry.path) && entry.kind === "file");
+    const facts = await mapWithConcurrency(probes, VAULT_READ_CONCURRENCY,
+      (entry) => statEntry(entry.path, root)).catch(() => null);
+    requireSameRoot(root);
+    if (!facts || facts.some((entry, i) => entry?.kind !== "file" || entry.path !== probes[i].path)) {
+      stats.listEntriesCalls += 1; // the caller will request a complete listing
+      return null;
+    }
+    const metadata = new Map(facts.map((entry) => [entry!.path, entry!]));
+    return listing.map((entry) => metadata.get(entry.path) ?? entry);
   }
 
   async function performRefresh(options: VaultRefreshOptions = {}): Promise<VaultSnapshot> {
@@ -539,16 +580,18 @@ export function createVaultStore(
 
     const expectedRoot = client.rootPath;
     // No cached metadata exists for a fresh root. Loading formats, recovery,
-    // and file actions only need its authoritative names/paths. Full metadata
-    // is still used on later listings and for an explicit rebuild/export.
+    // and file actions only need its authoritative names/paths. Explicit
+    // refresh/rebuilds and warm listings still request complete metadata.
     const initialDesktopListing = client.rootScopedIo && expectedRoot !== null &&
       snapshot.generatedAt === UNLISTED_AT && !options.loadAll;
     const namesOnly = initialDesktopListing && client.statEntry && !options.forceReload;
-    const rawEntries = client.rootScopedIo && expectedRoot === null
+    const watchListing = options.changedPaths?.length && client.rootScopedIo && expectedRoot !== null && !initialDesktopListing
+      ? await listAfterWatch(expectedRoot, options) : null;
+    const rawEntries = watchListing ?? (client.rootScopedIo && expectedRoot === null
       ? []
       : namesOnly
         ? await client.listEntries(expectedRoot, "names-only")
-        : await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
+        : await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined));
     // During initial startup the directory-info request may resolve in parallel.
     if (expectedRoot !== null) requireSameRoot(expectedRoot);
     syncRoot();

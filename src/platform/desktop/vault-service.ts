@@ -8,7 +8,7 @@ import type {
 import type { NotesDirectoryInfo } from "@/features/notes/note-types";
 
 export type DesktopVaultService = {
-  copyEntry: (fromPath: string, toPath: string) => Promise<void>;
+  copyEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   createDirectory: NonNullable<DesktopBridge["vault"]["createDirectory"]>;
   createFile?: DesktopBridge["vault"]["createFile"];
   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
@@ -22,7 +22,7 @@ export type DesktopVaultService = {
   readMarkdownFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
   renameMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   removeMarkdownFile: DesktopBridge["vault"]["removeFile"];
-  restoreLastDeletedEntry: () => Promise<string | null>;
+  restoreLastDeletedEntry: (expectedRoot?: string) => Promise<string | null>;
   revealEntry: (relativePath: string) => Promise<void>;
   saveMarkdownFile: (relativePath: string, content: string, expectedRoot?: string) => Promise<void>;
   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
@@ -78,11 +78,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
     : {};
 
   return {
-    async copyEntry(fromPath: string, toPath: string) {
-      await requireVaultCapability(bridge.vault.copyFile, "copyFile")(
-        fromPath,
-        toPath,
-      );
+    async copyEntry(fromPath, toPath, ...options) {
+      await requireVaultCapability(bridge.vault.copyFile, "copyFile")(fromPath, toPath, ...options);
     },
     async createDirectory(relativePath, ...options) {
       await requireVaultCapability(bridge.vault.createDirectory, "createDirectory")(relativePath, ...options);
@@ -116,11 +113,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
     async removeMarkdownFile(relativePath, ...options) {
       await bridge.vault.removeFile(relativePath, ...options);
     },
-    async restoreLastDeletedEntry() {
-      return requireVaultCapability(
-        bridge.vault.restoreLastDeleted,
-        "restoreLastDeleted",
-      )();
+    async restoreLastDeletedEntry(...options) {
+      return requireVaultCapability(bridge.vault.restoreLastDeleted, "restoreLastDeleted")(...options);
     },
     async revealEntry(relativePath: string) {
       await requireVaultCapability(bridge.vault.revealFile, "revealFile")(

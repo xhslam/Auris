@@ -65,7 +65,7 @@ export type VaultClient = {
   rootScopedIo?: true;
   statEntry?: (path: string, expectedRoot?: string, inspectDirectory?: boolean) =>
     Promise<(VaultEntry & { directoryChildren?: readonly string[] | null }) | null>;
-  copyEntry?: (fromPath: string, toPath: string) => Promise<void>;
+  copyEntry?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   createDirectory: (path: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
   // Create without replacing an existing file. Returns only newly created parent paths.
   createFile?: (path: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
@@ -74,7 +74,7 @@ export type VaultClient = {
   moveEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
   readFile: (path: string, expectedRoot?: string) => Promise<string | null>;
   renameEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
-  restoreLastDeletedEntry?: () => Promise<string | null>;
+  restoreLastDeletedEntry?: (expectedRoot?: string) => Promise<string | null>;
   revealEntry?: (path: string) => Promise<void>;
   rootPath: string | null;
   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;

@@ -1,3 +1,5 @@
+import fc from "fast-check";
+import type { NotesEditorBridge } from "@/features/notes/editor/editor-types";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -535,6 +537,66 @@ describe("NotesEditorPane", () => {
 });
 
 describe("NotesWorkbench", () => {
+  it("keeps only committed text on the outgoing path when Ctrl+Tab or unmount beats the pending flush", () => {
+    vi.useFakeTimers();
+    try {
+      fc.assert(fc.property(
+        fc.constantFrom("plain", "preedit", "confirmed", "read", "cancelled"),
+        fc.boolean(),
+        fc.constantFrom("A", "z", "xyz", "2026"),
+        fc.constantFrom("你好", "中国", "语言"),
+        (phase, close, typed, candidate) => {
+          const first = { ...createDocument(), rawSource: "# Daily Review\n\nBody" };
+          const second = createGrammarDocument();
+          const changed = vi.fn();
+          const bridge: { current: NotesEditorBridge | null } = { current: null };
+          function Harness() {
+            const [path, open] = useState(first.path);
+            return <NotesWorkbench activePath={path} documents={[first, second]} entries={ENTRIES}
+              editorMode="wysiwyg" openTabs={[second.path, first.path]} recentFiles={[first.path, second.path]}
+              onEditorBridgeReady={(next) => { bridge.current = next; }}
+              onDocumentChange={(id: string, source: string) => changed(id, source)}
+              onOpenPath={open} />;
+          }
+          const { unmount } = render(<Harness />);
+          try {
+            const view = bridge.current?.view as ProseMirrorEditorView;
+            const end = view.state.doc.content.size - 1;
+            const accepted = phase === "confirmed" || phase === "read";
+            act(() => {
+              bridge.current?.setSelection(end, end);
+              view.dispatch(view.state.tr.insertText(typed));
+              if (phase !== "plain") {
+                fireEvent.compositionStart(view.dom);
+                view.dispatch(view.state.tr.insertText("pin"));
+                if (accepted) {
+                  view.dispatch(view.state.tr.insertText(candidate, end + typed.length, end + typed.length + 3));
+                  if (phase === "read") bridge.current?.getSource();
+                  fireEvent.compositionEnd(view.dom, { data: candidate });
+                } else if (phase === "cancelled") {
+                  fireEvent.compositionEnd(view.dom, { data: "" });
+                }
+              }
+            });
+            if (close) unmount();
+            else fireEvent.keyDown(view.dom, { ctrlKey: true, key: "Tab" });
+            act(() => { vi.advanceTimersByTime(100); });
+            if (!close) expect(bridge.current?.getSource()).toBe(second.rawSource);
+            const source = first.rawSource + typed;
+            expect(changed.mock.calls).toEqual(accepted
+              ? [[first.path, source], [first.path, source + candidate]]
+              : [[first.path, source]]);
+          } finally {
+            unmount();
+            vi.clearAllTimers();
+          }
+        },
+      ), { seed: 20261213, numRuns: 18 });
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15000);
+
   it("views a PNG without opening it as text and preserves the mounted editor", async () => {
     const user = userEvent.setup();
     const onOpenPath = vi.fn();

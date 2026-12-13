@@ -5015,12 +5015,13 @@ function registerDesktopHandlers() {
     });
   });
 
-  ipcMain.handle("shadowing:vault:copy-file", async (event, fromPath, toPath) => {
+  ipcMain.handle("shadowing:vault:copy-file", async (event, fromPath, toPath, expectedRoot = desktopConfig.vaultPath) => {
     requireTrustedMainEvent(event);
-    const { operations } = await getVaultFileOperations();
     return serializeVaultMutation(async () => {
+      const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
+      assertActiveVaultRoot(vaultPath);
       await operations.copy(fromPath, toPath);
-      scheduleVaultChanged();
+      notifyVaultStructure(vaultPath, [toPath]);
     });
   });
 
@@ -5030,12 +5031,13 @@ function registerDesktopHandlers() {
     shell.showItemInFolder(await operations.reveal(relativePath));
   });
 
-  ipcMain.handle("shadowing:vault:restore-last-deleted", async (event) => {
+  ipcMain.handle("shadowing:vault:restore-last-deleted", async (event, expectedRoot = desktopConfig.vaultPath) => {
     requireTrustedMainEvent(event);
-    const { operations } = await getVaultFileOperations();
     return serializeVaultMutation(async () => {
+      const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
+      assertActiveVaultRoot(vaultPath);
       const restoredPath = await operations.restoreLatest();
-      if (restoredPath) scheduleVaultChanged();
+      if (restoredPath) notifyVaultStructure(vaultPath, [restoredPath]);
       return restoredPath;
     });
   });

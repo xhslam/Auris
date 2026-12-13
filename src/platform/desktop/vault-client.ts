@@ -25,8 +25,8 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
   let rootRequest = 0;
   const client: DesktopVaultClient = {
     rootScopedIo: true,
-    async copyEntry(fromPath: string, toPath: string) {
-      await service.copyEntry(fromPath, toPath);
+    async copyEntry(fromPath, toPath, expectedRoot = client.rootPath ?? undefined) {
+      await service.copyEntry(fromPath, toPath, expectedRoot);
     },
     async createDirectory(path, expectedRoot = client.rootPath ?? undefined, exclusive) {
       await service.createDirectory(path, expectedRoot, exclusive);
@@ -85,8 +85,8 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
     async renameEntry(fromPath: string, toPath: string, expectedRoot?: string) {
       await service.renameMarkdownFile(fromPath, toPath, expectedRoot ?? client.rootPath ?? undefined);
     },
-    async restoreLastDeletedEntry() {
-      return service.restoreLastDeletedEntry();
+    async restoreLastDeletedEntry(expectedRoot = client.rootPath ?? undefined) {
+      return service.restoreLastDeletedEntry(expectedRoot);
     },
     async revealEntry(path: string) {
       await service.revealEntry(path);

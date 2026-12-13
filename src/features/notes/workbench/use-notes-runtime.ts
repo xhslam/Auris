@@ -443,6 +443,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
       change?.structuralPaths?.forEach((path) => structuralPaths.add(path));
       change?.paths.forEach((path) => pendingPaths.add(path));
       if (debounceTimer) return;
+      // Native fs.watch signals are already batched. Don't debounce desktop twice.
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
         const rootChanged = client.rootPath !== pendingRoot;
@@ -463,7 +464,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
           showLoading: false,
         });
         if (metadataChanged || result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
-      }, 75);
+      }, client.rootScopedIo ? 0 : 75);
     });
 
     return () => {

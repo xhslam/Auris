@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { useLayoutEffect } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +39,94 @@ function createDocument(rawSource: string): NoteDocument {
 }
 
 describe("NotesRichEditorPane sync", () => {
+  it("publishes the final IME candidate exactly once after any preedit pause, read or blur", () => {
+    vi.useFakeTimers();
+    try {
+      fc.assert(
+        fc.property(
+          fc.array(fc.constantFrom("ni", "hao", "jin", "tian", "zh", "z"), { minLength: 1, maxLength: 4 }),
+          fc.constantFrom("你好", "中国", "今天", "再见", "语言", "中文输入"),
+          fc.constantFrom("pause", "read", "blur"),
+          fc.boolean(),
+          fc.integer({ min: 0, max: 150 }),
+          (fragments, candidate, action, endBeforeReplacement, pause) => {
+            const source = "# Daily Review\n\nBody";
+            const doc = createDocument(source);
+            const onChange = vi.fn();
+            const bridge: { current: NotesEditorBridge | null } = { current: null };
+            const { unmount } = render(
+              <NotesEditorPane
+                document={doc}
+                documents={[doc]}
+                editorMode="wysiwyg"
+                onBridgeReady={(value) => { bridge.current = value; }}
+                onDocumentChange={onChange}
+              />,
+            );
+            try {
+              const view = bridge.current?.view as ProseMirrorEditorView;
+              const end = view.state.doc.content.size - 1;
+              const pinyin = fragments.join("");
+              act(() => {
+                bridge.current?.setSelection(end, end);
+                fireEvent.compositionStart(view.dom);
+                view.dispatch(view.state.tr.insertText(pinyin, end));
+                vi.advanceTimersByTime(pause);
+                if (action === "read") expect(bridge.current?.getSource()).toBe(source + pinyin);
+                if (action === "blur") fireEvent.blur(view.dom);
+                expect(onChange).not.toHaveBeenCalled();
+                if (endBeforeReplacement) fireEvent.compositionEnd(view.dom, { data: candidate });
+                view.dispatch(view.state.tr.insertText(candidate, end, end + pinyin.length));
+                if (!endBeforeReplacement) fireEvent.compositionEnd(view.dom, { data: candidate });
+                vi.runAllTimers();
+              });
+              expect(onChange.mock.calls).toEqual([[source + candidate]]);
+              expect(bridge.current?.getSource()).toBe(source + candidate);
+            } finally {
+              unmount();
+              vi.clearAllTimers();
+            }
+          },
+        ),
+        { seed: 20061213, numRuns: 36 },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains only the current focus highlight and clears it on normal editing", () => {
+    const doc = createDocument("# Daily Review\n\nBody");
+    const bridge: { current: NotesEditorBridge | null } = { current: null };
+    const renderEditor = (focusMode: boolean) => (
+      <NotesEditorPane
+        document={doc}
+        documents={[doc]}
+        editorMode="wysiwyg"
+        onBridgeReady={(value) => { bridge.current = value; }}
+        onDocumentChange={vi.fn()}
+        viewPreferences={{ focusMode, fontSize: 18, readOnly: false, typewriterMode: false }}
+      />
+    );
+    const { container, rerender } = render(renderEditor(true));
+    const view = bridge.current?.view as ProseMirrorEditorView;
+    const highlight = ".notes-v2__rich-active-block";
+    expect(container.querySelector(highlight)).toHaveTextContent("Daily Review");
+    const end = view.state.doc.content.size - 1;
+    act(() => bridge.current?.setSelection(end, end));
+    expect(container.querySelectorAll(highlight)).toHaveLength(1);
+    expect(container.querySelector(highlight)).toHaveTextContent("Body");
+    rerender(renderEditor(false));
+    expect(container.querySelector(highlight)).toBeNull();
+    const queries = vi.spyOn(view.dom, "querySelectorAll");
+    try {
+      act(() => view.dispatch(view.state.tr.insertText("继续")));
+      expect(queries).not.toHaveBeenCalledWith(highlight);
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
   it("keeps input that arrives immediately after a source commit", async () => {
     const onDocumentChange = vi.fn();
     function Harness({ source, typeAfterCommit = false }: { source: string; typeAfterCommit?: boolean }) {

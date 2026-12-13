@@ -804,7 +804,7 @@ export type DesktopBridge = {
     updateBuffer: (fileId: string, rawSource: string) => Promise<void>;
   };
   vault: {
-    copyFile?: (fromPath: string, toPath: string) => Promise<void>;
+    copyFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
     createDirectory?: (relativePath: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
     createFile?: (relativePath: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
@@ -821,7 +821,7 @@ export type DesktopBridge = {
     readFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
     renameFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
     removeFile: (relativePath: string, expectedRoot?: string) => Promise<void>;
-    restoreLastDeleted?: () => Promise<string | null>;
+    restoreLastDeleted?: (expectedRoot?: string) => Promise<string | null>;
     revealFile?: (relativePath: string) => Promise<void>;
     revealPluginsDirectory: () => Promise<void>;
     // 将整个已授权 Vault 根移入系统回收站，同时取消授权并切换离开活动根。

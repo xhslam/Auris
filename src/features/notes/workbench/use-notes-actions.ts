@@ -717,6 +717,8 @@ export function useNotesActions(input: UseNotesActionsInput) {
   );
 
   const handleCopyPath = useCallback(async (path: string) => {
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return;
     if (!client.copyEntry) {
       setErrorMessage("当前运行环境不支持复制文件。");
       return;
@@ -726,16 +728,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
       vaultStore.getSnapshot().entries.map((entry) => entry.path),
     );
     try {
-      await client.copyEntry(path, nextPath);
-      await refreshSnapshot({
-        eagerPaths: [nextPath],
-        showLoading: false,
-      });
-      setErrorMessage(null);
+      await client.copyEntry(path, nextPath, client.rootScopedIo ? root ?? undefined : undefined);
+      if (await refreshCreated(nextPath, root, true)) setErrorMessage(null);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "复制失败");
+      if (client.rootPath === root) setErrorMessage(error instanceof Error ? error.message : "复制失败");
     }
-  }, [client, refreshSnapshot, setErrorMessage, vaultStore]);
+  }, [client, refreshCreated, renderedRoot, setErrorMessage, vaultStore]);
 
   const handleRevealPath = useCallback(async (path: string) => {
     try {
@@ -748,22 +746,26 @@ export function useNotesActions(input: UseNotesActionsInput) {
   }, [client, setErrorMessage]);
 
   const handleRestoreLastDeleted = useCallback(async () => {
+    const root = renderedRoot;
+    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return;
     try {
-      const restoredPath = await client.restoreLastDeletedEntry?.();
+      const restoredPath = await client.restoreLastDeletedEntry?.(client.rootScopedIo ? root ?? undefined : undefined);
+      if (client.rootPath !== root) return;
       if (!restoredPath) {
         setErrorMessage("回收站中没有可恢复的项目。");
         return;
       }
-      await refreshSnapshot({
-        eagerPaths: [restoredPath],
-        showLoading: false,
-      });
-      setWorkspace((current) => openWorkspacePath(current, restoredPath));
+      if (!(await refreshCreated(restoredPath, root, true))) return;
+      const snapshot = vaultStore.getSnapshot();
+      if (client.rootPath !== root || snapshot.rootPath !== root) return;
+      if (snapshot.entries.some((entry) => entry.path === restoredPath && entry.kind === "file")) {
+        setWorkspace((current) => openWorkspacePath(current, restoredPath));
+      }
       setErrorMessage(null);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "恢复失败");
+      if (client.rootPath === root) setErrorMessage(error instanceof Error ? error.message : "恢复失败");
     }
-  }, [client, refreshSnapshot, setErrorMessage, setWorkspace]);
+  }, [client, refreshCreated, renderedRoot, setErrorMessage, setWorkspace, vaultStore]);
 
   // ── Delete any path ───────────────────────────────────────────────────────
   const handleDeletePath = useCallback(async (
