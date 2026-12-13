@@ -2,6 +2,11 @@
 
 Each new stable tag must have its own `## X.Y.Z - YYYY-MM-DD` section. The release description and in-app update card use the same notes.
 
+## 1.0.59 - 2026-12-13
+
+- 修复 Codex 以 MCP 模式调用 Auris 时，意外弹出笔记主窗口的问题。正常打开 Auris 不受影响。
+- 如果旧的 MCP 配置指向已失效的安装位置，调用会明确失败，而不会转为打开主窗口。
+
 ## 1.0.58 - 2026-12-13
 
 - 修复输入后立即按 Ctrl+Tab 切换笔记时，最后输入的文字可能丢失的问题。
