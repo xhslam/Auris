@@ -2,6 +2,12 @@
 
 Each new stable tag must have its own `## X.Y.Z - YYYY-MM-DD` section. The release description and in-app update card use the same notes.
 
+## 1.0.58 - 2026-12-13
+
+- 修复输入后立即按 Ctrl+Tab 切换笔记时，最后输入的文字可能丢失的问题。
+- 加快大型笔记库的侧栏刷新：外部新增文件更快显示，删除后侧栏更快移除，恢复后更快打开。
+- 保留外部编辑冲突保护，不会静默覆盖磁盘版本或编辑中的草稿。
+
 ## 1.0.57 - 2026-12-12
 
 - 新建笔记和空文件夹后，侧栏自动展开并定位；新笔记保持正文空白。

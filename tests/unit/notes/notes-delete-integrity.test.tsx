@@ -64,6 +64,33 @@ describe("deleting notes safely", () => {
   beforeEach(() => { window.localStorage.clear(); window.shadowingDesktop = undefined; resetNotesRecoveryMigrationForTests(); });
   afterEach(() => { vi.useRealTimers(); clearAllPendingNoteSaves(); });
 
+  it("refreshes only the committed copy/restore path and scopes both actions to the rendered Vault", async () => {
+    const { result, client, refresh, files } = fixture();
+    let copied = "";
+    client.copyEntry = vi.fn(async (from, to) => { files.set(to, files.get(from)!); copied = to; });
+    client.restoreLastDeletedEntry = vi.fn(async () => { files.set("恢复.md", BODY); return "恢复.md"; });
+    await act(async () => result.current.handleCopyPath(NOTE));
+    expect(client.copyEntry).toHaveBeenCalledWith(NOTE, copied, ROOT);
+    expect(refresh).toHaveBeenLastCalledWith({
+      changedPaths: [copied], structuralPaths: [copied], eagerPaths: [copied], expectedRoot: ROOT, showLoading: false,
+    });
+    await act(async () => result.current.handleRestoreLastDeleted());
+    expect(client.restoreLastDeletedEntry).toHaveBeenCalledWith(ROOT);
+    expect(refresh).toHaveBeenLastCalledWith({
+      changedPaths: ["恢复.md"], structuralPaths: ["恢复.md"], eagerPaths: ["恢复.md"], expectedRoot: ROOT, showLoading: false,
+    });
+    expect(result.current.workspace.activePath).toBe("恢复.md");
+  });
+
+  it.each(["copy", "restore"])("does not reopen another root after a slow %s", async (action) => {
+    const { result, client, refresh } = fixture();
+    client.copyEntry = vi.fn(async () => { client.rootPath = "D:/another"; });
+    client.restoreLastDeletedEntry = vi.fn(async () => { client.rootPath = "D:/another"; return "恢复.md"; });
+    await act(async () => action === "copy" ? result.current.handleCopyPath(NOTE) : result.current.handleRestoreLastDeleted());
+    expect(refresh).not.toHaveBeenCalled();
+    expect(result.current.workspace.activePath).toBe(NOTE);
+  });
+
   it("flushes dirty descendants into trash, removes all of their tabs, and leaves a sibling prefix alone", async () => {
     const child = "课本/下册/第二篇.md";
     const sibling = "课本外/第三篇.md";

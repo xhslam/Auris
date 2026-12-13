@@ -1,5 +1,6 @@
 "use client";
 
+import { createStore, useStore, type StoreApi } from "zustand";
 import { useDesktopChromeActivity } from "@/components/desktop/use-desktop-chrome-activity";
 
 import {
@@ -12,6 +13,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { NotesImagePreview, isNotesImagePath } from "./notes-image-preview";
@@ -213,6 +215,18 @@ function getRecentDocuments(documents: NoteDocument[], recentFiles: string[]) {
     .filter((document): document is NoteDocument => document !== null);
 }
 
+// Caret movement changes only the status footer. Keep each editor's selection
+// local to its own workbench, without invalidating the explorer or the terminal.
+function SelectionFooter({
+  selectionStore,
+  ...props
+}: ComponentProps<typeof NotesWorkbenchBottomRight> & {
+  selectionStore: StoreApi<NotesEditorSelectionState | null>;
+}) {
+  const selectionState = useStore(selectionStore);
+  return <NotesWorkbenchBottomRight {...props} selectionState={selectionState} />;
+}
+
 export function NotesWorkbench({
   activePath,
   commandPaletteItems = [],
@@ -327,8 +341,12 @@ export function NotesWorkbench({
     startWidth: number;
     startX: number;
   } | null>(null);
-  const [selectionState, setSelectionState] =
-    useState<NotesEditorSelectionState | null>(null);
+  const [selectionStore] = useState(() =>
+    createStore<NotesEditorSelectionState | null>(() => null),
+  );
+  const setSelectionState = useCallback((selection: NotesEditorSelectionState | null) => {
+    selectionStore.setState(selection, true);
+  }, [selectionStore]);
   const [viewPreferences, setViewPreferences] = useState<NotesViewPreferences>(
     DEFAULT_NOTES_VIEW_PREFERENCES,
   );
@@ -1038,7 +1056,7 @@ export function NotesWorkbench({
                   setOpenPopover={setOpenLeftPopover}
                 />
 
-                <NotesWorkbenchBottomRight
+                <SelectionFooter
                   activeDocument={activeDocument}
                   documentSaveState={activeDocumentSaveState}
                   documents={documents}
@@ -1077,7 +1095,7 @@ export function NotesWorkbench({
                   recentDocuments={recentDocuments}
                   searchQuery={searchQuery}
                   searchResults={searchResults}
-                  selectionState={selectionState}
+                  selectionStore={selectionStore}
                   typography={typography}
                   viewPreferences={viewPreferences}
                   onViewPreferencesChange={handleViewPreferencesChange}

@@ -167,24 +167,31 @@ function getLineFromPosition(doc: ProseMirrorNode, position: number) {
   return getLineAndColumnFromPosition(doc, position).line;
 }
 
+const highlightedBlocks = new WeakMap<EditorView, HTMLElement>();
+
 function updateActiveRichBlock(
   view: EditorView,
   options: { focusMode: boolean; typewriterMode: boolean },
 ) {
-  view.dom
-    .querySelectorAll(".notes-v2__rich-active-block")
-    .forEach((element) =>
-      element.classList.remove("notes-v2__rich-active-block"),
-    );
+  // Ordinary editing must not scan the entire DOM on each transaction.
+  const previous = highlightedBlocks.get(view);
+  if (!options.focusMode && !options.typewriterMode && !previous) return;
   const node = view.domAtPos(view.state.selection.from).node;
   let element =
     node instanceof HTMLElement ? node : node.parentElement;
   while (element && element.parentElement !== view.dom) {
     element = element.parentElement;
   }
+  if (previous && (!options.focusMode || previous !== element)) {
+    previous.classList.remove("notes-v2__rich-active-block");
+    highlightedBlocks.delete(view);
+  }
   if (!element) return;
   if (options.focusMode) {
-    element.classList.add("notes-v2__rich-active-block");
+    if (!element.classList.contains("notes-v2__rich-active-block")) {
+      element.classList.add("notes-v2__rich-active-block");
+    }
+    highlightedBlocks.set(view, element);
   }
   if (options.typewriterMode) {
     element.scrollIntoView?.({ block: "center", inline: "nearest" });
@@ -456,6 +463,7 @@ export function NotesRichEditorPane({
   const imeCompositionDataRef = useRef("");
   const imeCompositionStartRef = useRef<number | null>(null);
   const imeCompositionTokenRef = useRef(0);
+  const commitEndedImeRef = useRef<(() => void) | null>(null);
   const removeImeListenersRef = useRef<(() => void) | null>(null);
   const trailingFlushTimerRef = useRef<number | ReturnType<typeof setTimeout> | null>(null);
   const editorRevisionRef = useRef(0);
@@ -644,9 +652,18 @@ export function NotesRichEditorPane({
     return nextSource;
   }, []);
 
-  useEffect(() => {
+  // A passive cleanup runs after the next note has replaced the ProseMirror
+  // document. Flush under the outgoing owner, before that layout change.
+  useLayoutEffect(() => {
     return () => {
-      flushLatestEditorSource();
+      if (isImeCompositionRef.current) {
+        commitEndedImeRef.current?.();
+        commitEndedImeRef.current = null;
+        // Unconfirmed preedit belongs to neither note.
+        isDirtyRef.current = false;
+      } else {
+        flushLatestEditorSource();
+      }
     };
   }, [flushLatestEditorSource, document?.path]);
 
@@ -968,7 +985,9 @@ export function NotesRichEditorPane({
       const pendingSource = pendingImeSourceRef.current;
       pendingImeSourceRef.current = null;
 
-      if (pendingSource !== null) {
+      // A blur or explicit source read can have staged interim pinyin.
+      // A later transaction supersedes it; publish only the final candidate.
+      if (pendingSource !== null && !isDirtyRef.current) {
         onDocumentChangeRef.current(pendingSource);
       }
     };
@@ -994,6 +1013,11 @@ export function NotesRichEditorPane({
     };
 
     const handleCompositionStart = () => {
+      // A plain keystroke can still be inside its 80 ms debounce. Preserve
+      // it separately so closing during this composition cannot lose it.
+      if (isImeCompositionRef.current) commitEndedImeRef.current?.();
+      else flushLatestEditorSource();
+      commitEndedImeRef.current = null;
       imeCompositionTokenRef.current += 1;
       isImeCompositionRef.current = true;
       pendingImeSourceRef.current = null;
@@ -1009,6 +1033,22 @@ export function NotesRichEditorPane({
       const compositionToken = imeCompositionTokenRef.current;
       const composed = event.data || imeCompositionDataRef.current;
 
+      // Navigation can win the race against the animation frame. Only
+      // commit when the actual replacement is already present in the model:
+      // some IMEs fire compositionend before replacing the preedit.
+      const candidate = event.data;
+      const start = imeCompositionStartRef.current;
+      if (candidate && start !== null) {
+        commitEndedImeRef.current = () => {
+          const doc = view.state.doc;
+          const end = start + candidate.length;
+          if (imeCompositionTokenRef.current !== compositionToken ||
+              end > doc.content.size || doc.textBetween(start, end, "\n") !== candidate) return;
+          flushPendingImeChange(compositionToken);
+          flushLatestEditorSource();
+        };
+      }
+
       // This listener runs after ProseMirror's own event handler. The next
       // animation frame therefore sees its final document state without
       // interfering with macOS's candidate-selection event sequence.
@@ -1017,6 +1057,7 @@ export function NotesRichEditorPane({
           return;
         }
 
+        commitEndedImeRef.current = null;
         removeLeftoverPinyin(composed);
         flushPendingImeChange(compositionToken);
         flushLatestEditorSource();
@@ -1306,9 +1347,14 @@ export function NotesRichEditorPane({
               window.clearTimeout(trailingFlushTimerRef.current);
             }
 
-            trailingFlushTimerRef.current = window.setTimeout(() => {
-              flushLatestEditorSource();
-            }, 80);
+            // Never serialize the whole draft on a pause inside composition.
+            // compositionend owns the trailing flush; blur/save still flush now.
+            trailingFlushTimerRef.current = isImeCompositionRef.current
+              ? null
+              : window.setTimeout(() => {
+                  trailingFlushTimerRef.current = null;
+                  if (!isImeCompositionRef.current) flushLatestEditorSource();
+                }, 80);
           }
           const selection = getSelectionState(currentView);
           onSelectionStateChangeRef.current?.(selection);
@@ -1391,14 +1437,14 @@ export function NotesRichEditorPane({
       return;
     }
 
-    const currentSource = serializeNotesRichMarkdown(view.state.doc);
-    const hasNewExternalSource =
-      lastAppliedSourceRef.current !== wysiwygDocumentSource;
     const documentPathChanged = lastDocumentPathRef.current !== document.path;
 
+    // A parent echo of our own flush is by far the most common update.
+    // Serializing again here would block paint in a layout effect.
     if (
-      lastDocumentPathRef.current === document.path &&
-      (!hasNewExternalSource || currentSource === wysiwygDocumentSource)
+      !documentPathChanged &&
+      (lastAppliedSourceRef.current === wysiwygDocumentSource ||
+        serializeNotesRichMarkdown(view.state.doc) === wysiwygDocumentSource)
     ) {
       lastAppliedSourceRef.current = wysiwygDocumentSource;
       return;

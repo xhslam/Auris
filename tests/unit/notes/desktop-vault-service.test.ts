@@ -96,6 +96,15 @@ describe("desktop vault service", () => {
     expect(typeof service.renameMarkdownFile).toBe("function");
   });
 
+  it("threads the originating root through serialized copies and restores", async () => {
+    const bridge = createBridge();
+    const service = createDesktopVaultService(bridge);
+    await service.copyEntry("a.md", "b.md", "C:/vault");
+    await service.restoreLastDeletedEntry("C:/vault");
+    expect(bridge.vault?.copyFile).toHaveBeenCalledWith("a.md", "b.md", "C:/vault");
+    expect(bridge.vault?.restoreLastDeleted).toHaveBeenCalledWith("C:/vault");
+  });
+
   it("adapts copy, reveal, and recoverable delete capabilities", async () => {
     const bridge = createBridge();
     const service = createDesktopVaultService(bridge);

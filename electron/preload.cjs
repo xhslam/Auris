@@ -633,8 +633,8 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
       invoke("shadowing:external-markdown:accept-clean-baseline", fileId, rawSource, diskHash),
   },
   vault: {
-    copyFile: (fromPath, toPath) =>
-      invoke("shadowing:vault:copy-file", fromPath, toPath),
+    copyFile: (fromPath, toPath, expectedRoot) =>
+      invoke("shadowing:vault:copy-file", fromPath, toPath, expectedRoot),
     createDirectory: (relativePath, expectedRoot, exclusive) =>
       invoke("shadowing:vault:create-directory", relativePath, expectedRoot, exclusive),
     createFile: (relativePath, content, expectedRoot) =>
@@ -665,7 +665,7 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
     renameFile: (fromPath, toPath, expectedRoot) =>
       invoke("shadowing:vault:rename-file", fromPath, toPath, expectedRoot),
     removeFile: (relativePath, expectedRoot) => invoke("shadowing:vault:remove-file", relativePath, expectedRoot),
-    restoreLastDeleted: () => invoke("shadowing:vault:restore-last-deleted"),
+    restoreLastDeleted: (expectedRoot) => invoke("shadowing:vault:restore-last-deleted", expectedRoot),
     revealFile: (relativePath) => invoke("shadowing:vault:reveal-file", relativePath),
     revealPluginsDirectory: () => invoke("shadowing:vault:reveal-plugins-directory"),
     trashRoot: (rootPath) => invoke("shadowing:vault:trash-root", rootPath),
