@@ -134,6 +134,27 @@ async function main() {
     await rowLocator(external).click();
     await expect(editor()).toContainText("External addition bytes.", { timeout: 60000 });
     check("external add through watcher, locate and open", started);
+    const switchStarted = performance.now();
+    await expect(currentPath).toHaveText(external);
+    await editor().locator("p").filter({ hasText: "External addition bytes." }).click();
+    await page.keyboard.press("End");
+    const before = await page.evaluate(() => window.__aurisPerfInputs.length);
+    await page.keyboard.type("A");
+    await page.keyboard.press("Control+Tab");
+    await expect(currentPath).toHaveText("aaa-original.md", { timeout: 15000 });
+    await expect(editor()).toContainText(expected, { timeout: 15000 });
+    await page.keyboard.press("Control+Shift+s");
+    await wait(() => page.evaluate(n => window.__aurisPerfInputs.slice(n).some(x => x.data === "A"), before)).toBe(true);
+    const outgoingFile = path.join(vault, external);
+    const savedBeforeTimeout = await waitForSavedBytes(outgoingFile, "External addition bytes.A", 6000).then(() => true, () => false);
+    const savedOutgoing = (await fs.readFile(outgoingFile, "utf8")).replace(/\r\n/g, "\n").trimEnd();
+    assert.ok(savedOutgoing === "# Added outside the app\n\nExternal addition bytes.A" ||
+      savedOutgoing === "# Added outside the app\n\nExternal addition bytes.", "Unexpected outgoing file changes");
+    assert.equal(await fs.readFile(original, "utf8"), originalAfterEdit);
+    evidence.quickSwitch = { savedBeforeTimeout, savedOutgoing };
+    console.log("AURIS_CTRL_TAB " + JSON.stringify({variant: path.basename(path.dirname(out)), ...evidence.quickSwitch}));
+    if (path.basename(path.dirname(out)) === "candidate") assert.equal(savedBeforeTimeout, true, "candidate dropped user input after Ctrl+Tab");
+    check("immediate Ctrl+Tab checked outgoing and incoming bytes", switchStarted);
     await sidebar.getByPlaceholder("筛选文件…").fill("aaa-original");
     await rowLocator("aaa-original.md").click();
     await expect(currentPath).toHaveText("aaa-original.md");

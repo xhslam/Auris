@@ -1,0 +1,158 @@
+diff --git a/src/components/notes-v2/notes-rich-editor-pane.tsx b/src/components/notes-v2/notes-rich-editor-pane.tsx
+index 21469b6..5dc7c7a 100644
+--- a/src/components/notes-v2/notes-rich-editor-pane.tsx
++++ b/src/components/notes-v2/notes-rich-editor-pane.tsx
+@@ -463,6 +463,7 @@ export function NotesRichEditorPane({
+   const imeCompositionDataRef = useRef("");
+   const imeCompositionStartRef = useRef<number | null>(null);
+   const imeCompositionTokenRef = useRef(0);
++  const commitEndedImeRef = useRef<(() => void) | null>(null);
+   const removeImeListenersRef = useRef<(() => void) | null>(null);
+   const trailingFlushTimerRef = useRef<number | ReturnType<typeof setTimeout> | null>(null);
+   const editorRevisionRef = useRef(0);
+@@ -651,9 +652,18 @@ export function NotesRichEditorPane({
+     return nextSource;
+   }, []);
+ 
+-  useEffect(() => {
++  // A passive cleanup runs after the next note has replaced the ProseMirror
++  // document. Flush under the outgoing owner, before that layout change.
++  useLayoutEffect(() => {
+     return () => {
+-      flushLatestEditorSource();
++      if (isImeCompositionRef.current) {
++        commitEndedImeRef.current?.();
++        commitEndedImeRef.current = null;
++        // Unconfirmed preedit belongs to neither note.
++        isDirtyRef.current = false;
++      } else {
++        flushLatestEditorSource();
++      }
+     };
+   }, [flushLatestEditorSource, document?.path]);
+ 
+@@ -1003,10 +1013,14 @@ export function NotesRichEditorPane({
+     };
+ 
+     const handleCompositionStart = () => {
++      // A plain keystroke can still be inside its 80 ms debounce. Preserve
++      // it separately so closing during this composition cannot lose it.
++      if (isImeCompositionRef.current) commitEndedImeRef.current?.();
++      else flushLatestEditorSource();
++      commitEndedImeRef.current = null;
+       imeCompositionTokenRef.current += 1;
+       isImeCompositionRef.current = true;
+-      // Keep a staged value if a second composition starts before the first
+-      // one's animation frame. A newer edit or a path change supersedes it.
++      pendingImeSourceRef.current = null;
+       imeCompositionDataRef.current = "";
+       imeCompositionStartRef.current = view.state.selection.from;
+     };
+@@ -1019,6 +1033,22 @@ export function NotesRichEditorPane({
+       const compositionToken = imeCompositionTokenRef.current;
+       const composed = event.data || imeCompositionDataRef.current;
+ 
++      // Navigation can win the race against the animation frame. Only
++      // commit when the actual replacement is already present in the model:
++      // some IMEs fire compositionend before replacing the preedit.
++      const candidate = event.data;
++      const start = imeCompositionStartRef.current;
++      if (candidate && start !== null) {
++        commitEndedImeRef.current = () => {
++          const doc = view.state.doc;
++          const end = start + candidate.length;
++          if (imeCompositionTokenRef.current !== compositionToken ||
++              end > doc.content.size || doc.textBetween(start, end, "\n") !== candidate) return;
++          flushPendingImeChange(compositionToken);
++          flushLatestEditorSource();
++        };
++      }
++
+       // This listener runs after ProseMirror's own event handler. The next
+       // animation frame therefore sees its final document state without
+       // interfering with macOS's candidate-selection event sequence.
+@@ -1027,6 +1057,7 @@ export function NotesRichEditorPane({
+           return;
+         }
+ 
++        commitEndedImeRef.current = null;
+         removeLeftoverPinyin(composed);
+         flushPendingImeChange(compositionToken);
+         flushLatestEditorSource();
+diff --git a/tests/component/notes/notes-workbench.test.tsx b/tests/component/notes/notes-workbench.test.tsx
+index 7f531a3..025bf02 100644
+--- a/tests/component/notes/notes-workbench.test.tsx
++++ b/tests/component/notes/notes-workbench.test.tsx
+@@ -1,3 +1,5 @@
++import fc from "fast-check";
++import type { NotesEditorBridge } from "@/features/notes/editor/editor-types";
+ import { useState } from "react";
+ import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+@@ -535,6 +537,66 @@ describe("NotesEditorPane", () => {
+ });
+ 
+ describe("NotesWorkbench", () => {
++  it("keeps only committed text on the outgoing path when Ctrl+Tab or unmount beats the pending flush", () => {
++    vi.useFakeTimers();
++    try {
++      fc.assert(fc.property(
++        fc.constantFrom("plain", "preedit", "confirmed", "read", "cancelled"),
++        fc.boolean(),
++        fc.constantFrom("A", "z", "xyz", "2026"),
++        fc.constantFrom("你好", "中国", "语言"),
++        (phase, close, typed, candidate) => {
++          const first = { ...createDocument(), rawSource: "# Daily Review\n\nBody" };
++          const second = createGrammarDocument();
++          const changed = vi.fn();
++          const bridge: { current: NotesEditorBridge | null } = { current: null };
++          function Harness() {
++            const [path, open] = useState(first.path);
++            return <NotesWorkbench activePath={path} documents={[first, second]} entries={ENTRIES}
++              editorMode="wysiwyg" openTabs={[second.path, first.path]} recentFiles={[first.path, second.path]}
++              onEditorBridgeReady={(next) => { bridge.current = next; }}
++              onDocumentChange={(id: string, source: string) => changed(id, source)}
++              onOpenPath={open} />;
++          }
++          const { unmount } = render(<Harness />);
++          try {
++            const view = bridge.current?.view as ProseMirrorEditorView;
++            const end = view.state.doc.content.size - 1;
++            const accepted = phase === "confirmed" || phase === "read";
++            act(() => {
++              bridge.current?.setSelection(end, end);
++              view.dispatch(view.state.tr.insertText(typed));
++              if (phase !== "plain") {
++                fireEvent.compositionStart(view.dom);
++                view.dispatch(view.state.tr.insertText("pin"));
++                if (accepted) {
++                  view.dispatch(view.state.tr.insertText(candidate, end + typed.length, end + typed.length + 3));
++                  if (phase === "read") bridge.current?.getSource();
++                  fireEvent.compositionEnd(view.dom, { data: candidate });
++                } else if (phase === "cancelled") {
++                  fireEvent.compositionEnd(view.dom, { data: "" });
++                }
++              }
++            });
++            if (close) unmount();
++            else fireEvent.keyDown(view.dom, { ctrlKey: true, key: "Tab" });
++            act(() => { vi.advanceTimersByTime(100); });
++            if (!close) expect(bridge.current?.getSource()).toBe(second.rawSource);
++            const source = first.rawSource + typed;
++            expect(changed.mock.calls).toEqual(accepted
++              ? [[first.path, source], [first.path, source + candidate]]
++              : [[first.path, source]]);
++          } finally {
++            unmount();
++            vi.clearAllTimers();
++          }
++        },
++      ), { seed: 20261213, numRuns: 18 });
++    } finally {
++      vi.useRealTimers();
++    }
++  }, 15000);
++
+   it("views a PNG without opening it as text and preserves the mounted editor", async () => {
+     const user = userEvent.setup();
+     const onOpenPath = vi.fn();
