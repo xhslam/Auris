@@ -33,10 +33,10 @@ const net=require('node:net')
     const s=spawn(exe,args,{env:{...env,...extraEnv},cwd:home,stdio:['pipe','pipe','pipe']})
     child=s
     s.stdin.on('error',()=>{})
-    s.lines=[];s.stderr='';s.nonJson=0
+    s.lines=[];s.stderrText='';s.nonJson=0
     let pending=''
     s.stdout.on('data',buf=>{pending+=buf.toString('utf8');const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(!line.trim())continue;try{s.lines.push(JSON.parse(line))}catch{s.nonJson++}}})
-    s.stderr.on('data',buf=>{s.stderr=(s.stderr+buf.toString('utf8')).slice(-2400)})
+    s.stderr.on('data',buf=>{s.stderrText=(s.stderrText+buf.toString('utf8')).slice(-2400)})
     await new Promise((res,rej)=>{s.once('spawn',res);s.once('error',rej)})
     return s
   }
@@ -106,7 +106,7 @@ const net=require('node:net')
     await snapshot(debug,'normal-desktop.png').catch(e=>{report.screenshotError=String(e)})
     await stop(s)
     report.result='passed'
-  }catch(e){report.result='failed';report.error=String(e.stack??e);if(child?.stderr)report.processStderr=child.stderr;process.exitCode=1;}
+  }catch(e){report.result='failed';report.error=String(e.stack??e);if(child?.stderrText)report.processStderr=child.stderrText;process.exitCode=1;}
   finally{
     await stop(child).catch(e=>{report.teardownError=String(e);process.exitCode=1})
     await fs.writeFile(path.join(out,'result.json'),JSON.stringify(report,null,2))
