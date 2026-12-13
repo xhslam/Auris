@@ -1,0 +1,553 @@
+diff --git a/src/components/notes-v2/notes-page-client.tsx b/src/components/notes-v2/notes-page-client.tsx
+index 4d9b5d1..936f8f6 100644
+--- a/src/components/notes-v2/notes-page-client.tsx
++++ b/src/components/notes-v2/notes-page-client.tsx
+@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
+ import { Toaster, toast } from "sonner";
+ import { useSearchParams } from "next/navigation";
+ import { DesktopAppFrame } from "@/components/desktop/desktop-app-frame";
++import type { NoteDocument } from "@/features/notes/documents/document-types";
+ import { createNoteDocument } from "@/features/notes/documents/document-repository";
+ import {
+   getVaultRelativeMarkdownPath,
+@@ -44,6 +45,26 @@ type ExternalMarkdownSessionFile = DesktopExternalMarkdownFile & {
+   failedSource: string | null;
+ };
+ 
++// Session updates replace the changed file object, never mutate it. Key by
++// identity (not path or mtime) so same-fingerprint reloads cannot go stale,
++// and closing a tab releases its parsed index together with the session.
++const externalIndexes = new WeakMap<ExternalMarkdownSessionFile, NoteDocument>();
++
++function externalDocument(file: ExternalMarkdownSessionFile) {
++  let document = externalIndexes.get(file);
++  if (!document) {
++    document = createNoteDocument({ mtime: file.mtime, path: file.path, rawSource: file.rawSource });
++    externalIndexes.set(file, document);
++  }
++  return document;
++}
++
++function overlayExternalDocuments(documents: NoteDocument[], external: NoteDocument[]) {
++  if (!external.length) return documents;
++  const paths = new Set(external.map((doc) => doc.path));
++  return documents.filter((doc) => !paths.has(doc.path)).concat(external);
++}
++
+ function getExternalMarkdownConflictHash(error: unknown) {
+   const message = error instanceof Error ? error.message : String(error);
+   const match = message.match(/EXTERNAL_MARKDOWN_FILE_CHANGED_ON_DISK(?::([a-f\d]{64}))?/i);
+@@ -125,17 +146,7 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
+     [activeExternalFileId, externalFiles],
+   );
+ 
+-  const externalDocuments = useMemo(
+-    () =>
+-      externalFiles.map((file) =>
+-        createNoteDocument({
+-          mtime: file.mtime,
+-          path: file.path,
+-          rawSource: file.rawSource,
+-        }),
+-      ),
+-    [externalFiles],
+-  );
++  const externalDocuments = useMemo(() => externalFiles.map(externalDocument), [externalFiles]);
+   const activeExternalDocument = useMemo(
+     () =>
+       externalDocuments.find((document) => document.path === activeExternalFile?.path) ?? null,
+@@ -719,22 +730,12 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
+   }, [goForwardInternal]);
+ 
+   const documents = useMemo(
+-    () => [
+-      ...workbench.documents.filter(
+-        (document) => !externalDocuments.some((external) => external.path === document.path),
+-      ),
+-      ...externalDocuments,
+-    ],
++    () => overlayExternalDocuments(workbench.documents, externalDocuments),
+     [externalDocuments, workbench.documents],
+   );
+   const activePath = activeExternalDocument?.path ?? workbench.activePath;
+   const graphDocuments = useMemo(
+-    () => [
+-      ...workbench.graphDocuments.filter(
+-        (document) => !externalDocuments.some((external) => external.path === document.path),
+-      ),
+-      ...externalDocuments,
+-    ],
++    () => overlayExternalDocuments(workbench.graphDocuments, externalDocuments),
+     [externalDocuments, workbench.graphDocuments],
+   );
+   const activeDocument = useMemo(
+diff --git a/src/features/notes/documents/document-search.ts b/src/features/notes/documents/document-search.ts
+index 5b9dcfc..2602413 100644
+--- a/src/features/notes/documents/document-search.ts
++++ b/src/features/notes/documents/document-search.ts
+@@ -62,8 +62,8 @@ export type SearchableDocument = {
+ 
+ const searchableCache = new WeakMap<NoteDocument, SearchableDocument>();
+ 
+-export function getSearchableDocument(document: NoteDocument): SearchableDocument {
+-  let cached = searchableCache.get(document);
++export function getSearchableDocument(document: NoteDocument, cache = searchableCache): SearchableDocument {
++  let cached = cache.get(document);
+   if (!cached) {
+     const tagsLower = document.parsed.tags.map((tag) => tag.toLowerCase());
+     cached = {
+@@ -74,16 +74,12 @@ export function getSearchableDocument(document: NoteDocument): SearchableDocumen
+       tagSetLower: new Set(tagsLower),
+       titleLower: (document.parsed.title ?? "").toLowerCase(),
+     };
+-    searchableCache.set(document, cached);
++    cache.set(document, cached);
+   }
+   return cached;
+ }
+ 
+-function scoreMatch(document: SearchableDocument, { tagFilters, textTerms }: ParsedSearchQuery) {
+-  for (const tag of tagFilters) {
+-    if (!document.tagSetLower.has(tag)) return -1;
+-  }
+-
++function scoreMatch(document: SearchableDocument, textTerms: string[]) {
+   let score = 0;
+   for (const term of textTerms) {
+     const weight = (document.titleLower.includes(term) ? 4 : 0) +
+@@ -97,7 +93,7 @@ function scoreMatch(document: SearchableDocument, { tagFilters, textTerms }: Par
+   return score;
+ }
+ 
+-export function searchDocuments(documents: NoteDocument[], query: string) {
++export function searchDocuments(documents: NoteDocument[], query: string, cache = searchableCache) {
+   const parsed = parseSearchQuery(query);
+   if (parsed.tagFilters.length === 0 && parsed.textTerms.length === 0) return documents;
+ 
+@@ -105,7 +101,17 @@ export function searchDocuments(documents: NoteDocument[], query: string) {
+   // and keep vault order within a score, rather than sorting every match.
+   const byScore = new Map<number, NoteDocument[]>();
+   for (const document of documents) {
+-    const score = scoreMatch(getSearchableDocument(document), parsed);
++    // Exact tag filters need only parsed metadata, not a lowercase copy of
++    // every body in the vault. Normalize full text only for surviving notes.
++    if (parsed.tagFilters.length) {
++      const cached = cache.get(document);
++      if (!parsed.tagFilters.every((filter) => cached
++        ? cached.tagSetLower.has(filter)
++        : document.parsed.tags.some((tag) => tag.toLowerCase() === filter))) continue;
++    }
++    const score = parsed.textTerms.length
++      ? scoreMatch(getSearchableDocument(document, cache), parsed.textTerms)
++      : 0;
+     if (score < 0) continue;
+     const bucket = byScore.get(score);
+     if (bucket) bucket.push(document);
+diff --git a/src/features/notes/workbench/use-notes-documents.ts b/src/features/notes/workbench/use-notes-documents.ts
+index 841d411..b67b79c 100644
+--- a/src/features/notes/workbench/use-notes-documents.ts
++++ b/src/features/notes/workbench/use-notes-documents.ts
+@@ -20,6 +20,7 @@ import {
+ } from "react";
+ import {
+   buildTargetLookup,
++  hasSameBacklinkInputs,
+   updateBacklinksIndex,
+ } from "@/features/notes/documents/backlinks";
+ import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
+@@ -27,7 +28,7 @@ import { createNoteDocument } from "@/features/notes/documents/document-reposito
+ import { buildRenameNotePlan } from "@/features/notes/documents/rename-note-plan";
+ import type { NoteDocument } from "@/features/notes/documents/document-types";
+ import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
+-import { searchDocuments } from "@/features/notes/documents/document-search";
++import { searchDocuments, type SearchableDocument } from "@/features/notes/documents/document-search";
+ import {
+   captureNotesRecoveryDraft as persistNotesRecoveryDraft,
+   clearNotesRecoveryDraft,
+@@ -321,18 +322,15 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+   const documents = useMemo(
+     () => {
+       if (!usesCurrentRoot) return snapshot.rootPath === renderedRoot ? snapshot.documents : [];
+-      const snapshotPaths = new Set(snapshot.documents.map((document) => document.path));
+-      const renamedLiveDocuments = Object.values(liveDocuments).filter(
+-        (document) => !snapshotPaths.has(document.path),
+-      );
+-
+-      return applyBacklinksToDocuments(
+-        [
+-          ...mergeLiveNoteDocuments(snapshot.documents, liveDocuments),
+-          ...renamedLiveDocuments,
+-        ],
+-        backlinksIndex,
+-      );
++      const unmatched = new Set(Object.keys(liveDocuments));
++      if (!unmatched.size) return applyBacklinksToDocuments(snapshot.documents, backlinksIndex);
++      const merged = snapshot.documents.map((doc) => {
++        unmatched.delete(doc.path);
++        return liveDocuments[doc.path] ?? doc;
++      });
++      // A rename can project a new live path before the next listing arrives.
++      for (const path of unmatched) merged.push(liveDocuments[path]);
++      return applyBacklinksToDocuments(merged, backlinksIndex);
+     },
+     [backlinksIndex, liveDocuments, renderedRoot, snapshot.documents, snapshot.rootPath, usesCurrentRoot],
+   );
+@@ -348,12 +346,19 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+     () => selectDocumentBacklinks(documents, workspace),
+     [documents, workspace],
+   );
++  // Vault documents outlive searches. Keep normalized bodies only while the
++  // search is active, reusing them between keystrokes in the same vault.
++  const searchScope = deferredSearchQuery.trim() ? renderedRoot : null;
++  const searchCache = useMemo(
++    () => searchScope === null ? undefined : new WeakMap<NoteDocument, SearchableDocument>(),
++    [searchScope],
++  );
+   const searchResults = useMemo(
+     () =>
+       deferredSearchQuery
+-        ? searchDocuments(deferredDocuments, deferredSearchQuery)
++        ? searchDocuments(deferredDocuments, deferredSearchQuery, searchCache)
+         : deferredDocuments,
+-    [deferredDocuments, deferredSearchQuery],
++    [deferredDocuments, deferredSearchQuery, searchCache],
+   );
+ 
+   useEffect(() => {
+@@ -463,6 +468,9 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+ 
+   useEffect(() => {
+     if (snapshot.rootPath !== client.rootPath || snapshot.generatedAt === new Date(0).toISOString()) return;
++    // First edit, recovery and rename establish their own baselines. Reading a
++    // note must not retain another save record for its entire vault lifetime.
++    if (!saveMetaRef.current.size) return;
+     const currentDirtyPaths = dirtyPathsRef.current;
+     const revision = snapshot.revision ?? snapshot.generatedAt;
+     const candidates = verifiedConflictCandidatesRef.current;
+@@ -471,16 +479,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+       if (candidates.get(document.path)?.revision !== revision) candidates.delete(document.path);
+       const existing = saveMetaRef.current.get(document.path);
+ 
+-      if (!existing) {
+-        saveMetaRef.current.set(document.path, {
+-          isDivergent: false,
+-          isMissing: false,
+-          lastAutoSave: null,
+-          lastDiskContent: document.rawSource,
+-          savedContent: document.rawSource,
+-        });
+-        return;
+-      }
++      if (!existing) return;
+ 
+       const isDirty = currentDirtyPaths[document.path] === true;
+       // A successful read proves presence even when an earlier snapshot was
+@@ -547,26 +546,30 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+       }
+     });
+ 
+-    const snapshotPaths = new Set(
+-      snapshot.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path),
+-    );
+-
+-    saveMetaRef.current.forEach((meta, path) => {
+-      if (snapshotPaths.has(path) || !currentDirtyPaths[path]) {
+-        return;
++    const unlisted = new Set(saveMetaRef.current.keys());
++    for (const entry of snapshot.entries) {
++      if (entry.kind === "file") unlisted.delete(entry.path);
++      if (!unlisted.size) break;
++    }
++    for (const path of unlisted) {
++      const meta = saveMetaRef.current.get(path);
++      if (!meta) continue;
++      if (currentDirtyPaths[path]) {
++        if (!meta.isMissing) saveMetaRef.current.set(path, { ...meta, isMissing: true });
++      } else if (!liveDocumentsRef.current[path] && !saveChainRef.current.has(path) &&
++          !awaitingSavedSnapshotRef.current.has(path) && !hasMutationAtOrAbove(mutationPathsRef.current, path)) {
++        saveMetaRef.current.delete(path);
++        saveBaselineRef.current.delete(path);
++        candidates.delete(path);
+       }
+-
+-      saveMetaRef.current.set(path, {
+-        ...meta,
+-        isMissing: true,
+-      });
+-    });
++    }
+   }, [adoptCleanDiskDocument, client, dirtyPaths, renderedRoot, renderScope, snapshot]);
+ 
+   const previousBacklinksIndexRef = useRef<Record<string, string[]>>({});
+   const previousDerivedDocumentsRef = useRef<Map<string, NoteDocument>>(new Map());
+   const pendingChangedDocumentsRef = useRef<Map<string, NoteDocument>>(new Map());
+-  const targetLookupRef = useRef<Map<string, string>>(new Map());
++  const backlinkDocumentsRef = useRef(snapshot.documents);
++  const targetLookupRef = useRef<Map<string, string> | null>(null);
+   const lastBacklinksRootRef = useRef<string | null>(snapshot.rootPath);
+ 
+   useEffect(() => {
+@@ -582,17 +585,12 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+   }, [snapshot.rootPath]);
+ 
+   useEffect(() => {
+-    targetLookupRef.current = buildTargetLookup(snapshot.documents);
++    // The disk index and its source documents must always advance together.
++    // Retain only live overrides rather than a second, stale full-vault map.
++    backlinkDocumentsRef.current = snapshot.documents;
+     previousBacklinksIndexRef.current = snapshot.backlinks;
+-
+-    const nextMap = new Map<string, NoteDocument>();
+-    snapshot.documents.forEach((d) => nextMap.set(d.path, d));
+-    previousDerivedDocumentsRef.current.forEach((doc, path) => {
+-      if (nextMap.has(path)) {
+-        nextMap.set(path, doc);
+-      }
+-    });
+-    previousDerivedDocumentsRef.current = nextMap;
++    previousDerivedDocumentsRef.current.clear();
++    targetLookupRef.current = null;
+   }, [snapshot.backlinks, snapshot.documents]);
+ 
+   const scheduleDerivedBacklinksRefresh = useCallback(
+@@ -613,13 +611,17 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+             return;
+           }
+ 
+-          const previousDocsByPath = new Map(previousDerivedDocumentsRef.current);
+-
++          const documents = backlinkDocumentsRef.current;
++          const previousDocsByPath = new Map<string, NoteDocument>();
+           let titleOrAliasChanged = false;
++          let inputsChanged = false;
+           for (const changedDoc of changedDocs) {
+             const baseDoc =
+-              previousDocsByPath.get(changedDoc.path) ??
+-              findDocumentByPath(snapshot.documents, changedDoc.path);
++              previousDerivedDocumentsRef.current.get(changedDoc.path) ??
++              findDocumentByPath(documents, changedDoc.path);
++            if (baseDoc) previousDocsByPath.set(changedDoc.path, baseDoc);
++            if (baseDoc && hasSameBacklinkInputs(baseDoc, changedDoc)) continue;
++            inputsChanged = true;
+             if (
+               baseDoc &&
+               (baseDoc.parsed.title !== changedDoc.parsed.title ||
+@@ -634,16 +636,17 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+             }
+           }
+ 
+-          if (titleOrAliasChanged) {
+-            targetLookupRef.current = buildTargetLookup([
+-              ...mergeLiveNoteDocuments(snapshot.documents, liveDocumentsRef.current),
+-            ]);
+-          }
++          if (!inputsChanged) return;
++          const allDocuments = titleOrAliasChanged
++            ? mergeLiveNoteDocuments(documents, liveDocumentsRef.current)
++            : documents;
++          if (titleOrAliasChanged) targetLookupRef.current = null;
++          targetLookupRef.current ??= buildTargetLookup(allDocuments);
+ 
+           const nextIndex = updateBacklinksIndex(
+             previousBacklinksIndexRef.current,
+             {
+-              allDocuments: snapshot.documents,
++              allDocuments,
+               changedDocuments: changedDocs,
+               previousDocumentsByPath: previousDocsByPath,
+               targetLookup: targetLookupRef.current,
+@@ -661,7 +664,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+         backlinksTimerRef.current = null;
+       }, DERIVED_INDEX_DEBOUNCE_MS);
+     },
+-    [snapshot.documents],
++    [],
+   );
+ 
+   const saveDocumentNow = useCallback(
+@@ -1064,7 +1067,7 @@ export function useNotesDocuments(input: UseNotesDocumentsInput) {
+     let cancelled = false;
+     void listNotesRecoveryDrafts(client.rootPath)
+       .then(async (drafts) => {
+-        if (cancelled || snapshot.rootPath !== client.rootPath) return;
++        if (cancelled || snapshot.rootPath !== client.rootPath || !drafts.length) return;
+         const loadedPaths = new Set(
+           snapshot.documents.map((document) => document.path),
+         );
+diff --git a/src/features/notes/workspace/workbench-documents.ts b/src/features/notes/workspace/workbench-documents.ts
+index 3fcddd1..a2cdb28 100644
+--- a/src/features/notes/workspace/workbench-documents.ts
++++ b/src/features/notes/workspace/workbench-documents.ts
+@@ -49,17 +49,17 @@ export function applyBacklinksToDocuments(
+   documents: NoteDocument[],
+   backlinksIndex: Record<string, string[]>,
+ ): NoteDocument[] {
+-  let anyChanged = false;
+-  const next = documents.map((document) => {
++  let next = documents;
++  documents.forEach((document, index) => {
+     const nextBacklinks = backlinksIndex[document.path] ?? [];
+     const currentBacklinks = document.parsed.backlinks ?? [];
+ 
+     if (areBacklinksEqual(currentBacklinks, nextBacklinks)) {
+-      return document;
++      return;
+     }
+ 
+-    anyChanged = true;
+-    return {
++    if (next === documents) next = documents.slice();
++    next[index] = {
+       ...document,
+       parsed: {
+         ...document.parsed,
+@@ -68,5 +68,5 @@ export function applyBacklinksToDocuments(
+     };
+   });
+ 
+-  return anyChanged ? next : documents;
++  return next;
+ }
+diff --git a/tests/component/notes/notes-page-client.test.tsx b/tests/component/notes/notes-page-client.test.tsx
+index 010f207..88422fd 100644
+--- a/tests/component/notes/notes-page-client.test.tsx
++++ b/tests/component/notes/notes-page-client.test.tsx
+@@ -1,3 +1,5 @@
++import fc from "fast-check";
++import { getParsedDocumentCount, resetParsedDocumentCount } from "@/features/notes/documents/document-repository";
+ import { act, fireEvent, render, screen, within } from "@testing-library/react";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { NotesPageClient } from "@/components/notes-v2/notes-page-client";
+@@ -254,6 +256,35 @@ describe("NotesPageClient", () => {
+     vi.useRealTimers();
+   });
+ 
++  it("reparses only the changed external tab even when same-path files reopen at the same mtime", async () => {
++    const desktop = createDesktopBridgeWithDelayedRefresh();
++    type External = NonNullable<DesktopBridge["externalMarkdown"]>;
++    let open!: Parameters<External["onOpen"]>[0];
++    desktop.externalMarkdown = {
++      onOpen: (handler) => { open = handler; return () => undefined; },
++      close: vi.fn(), pick: vi.fn(), reveal: vi.fn(), save: vi.fn(), updateBuffer: vi.fn(),
++    };
++    getDesktopBridgeMock.mockReturnValue(desktop);
++    render(<NotesPageClient />);
++    await runPendingTimers(8);
++    const openNote = (id: number, revision: number) => {
++      const rawSource = `# Note ${id}\n\nVersion ${revision}`;
++      const fileName = `file-${id}.md`;
++      act(() => open({
++        id: String(id), fileName, path: `C:/outside/${fileName}`, mtime: "2026-12-09T00:00:00.000Z",
++        rawSource, savedSource: rawSource,
++      }));
++    };
++    for (let id = 0; id < 6; id++) openNote(id, 0);
++    let revision = 0;
++    fc.assert(fc.property(fc.integer({ min: 0, max: 5 }), (id) => {
++      resetParsedDocumentCount();
++      openNote(id, ++revision);
++      expect(screen.getByTestId("notes-prosemirror-host")).toHaveTextContent("Version " + revision);
++      expect(getParsedDocumentCount()).toBe(1);
++    }), { seed: 7816, numRuns: 12 });
++  });
++
+   it("finishes foreground Vault loading even if a watcher refresh overlaps the initial listing", async () => {
+     const desktopBridge = createDesktopBridgeWithDelayedRefresh([]);
+     const listing = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["vault"]["listFiles"]>>>();
+diff --git a/tests/unit/notes/document-search-equivalence.test.ts b/tests/unit/notes/document-search-equivalence.test.ts
+index 11174bc..85978e3 100644
+--- a/tests/unit/notes/document-search-equivalence.test.ts
++++ b/tests/unit/notes/document-search-equivalence.test.ts
+@@ -1,6 +1,7 @@
+ import fc from "fast-check";
+ import { expect, it } from "vitest";
+ import { parseSearchQuery, searchDocuments } from "@/features/notes/documents/document-search";
++import { createNoteDocument } from "@/features/notes/documents/document-repository";
+ import type { NoteDocument } from "@/features/notes/documents/document-types";
+ 
+ const terms = ["a", "AB", "note", "TÉST", "é", "中", "🔎", "İ", "strasse"];
+@@ -38,3 +39,19 @@ it("preserves match semantics, integer scoring, tie order and document identity"
+     expected.forEach(({ position }, index) => expect(actual[index]).toBe(documents[position]));
+   }), { seed: 340600, numRuns: 400 });
+ });
++
++it("never materializes a body for tag-only searches or for tag exclusions", () => {
++  fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 2, maxLength: 12 }), (matching) => {
++    const reads: number[] = [];
++    const documents = matching.map((included, index) => {
++      const rawSource = `# Title\nText #${included ? "Work" : "workshop"}`;
++      const doc = createNoteDocument({ mtime: null, path: index + ".md", rawSource });
++      return { ...doc, get rawSource() { reads.push(index); return rawSource; } };
++    });
++    const included = matching.flatMap((match, index) => match ? [index] : []);
++    expect(searchDocuments(documents, "#work")).toHaveLength(included.length);
++    expect(reads).toEqual([]);
++    expect(searchDocuments(documents, "tag:WORK text")).toHaveLength(included.length);
++    expect(reads).toEqual(included);
++  }), { seed: 3807, numRuns: 35 });
++});
+diff --git a/tests/unit/notes/use-notes-documents-save-integrity.test.tsx b/tests/unit/notes/use-notes-documents-save-integrity.test.tsx
+index a8429af..69734f4 100644
+--- a/tests/unit/notes/use-notes-documents-save-integrity.test.tsx
++++ b/tests/unit/notes/use-notes-documents-save-integrity.test.tsx
+@@ -1,6 +1,7 @@
+ import { act, renderHook, waitFor } from "@testing-library/react";
+ import fc from "fast-check";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
++import { buildBacklinksIndex } from "@/features/notes/documents/backlinks";
+ import { createNoteDocument } from "@/features/notes/documents/document-repository";
+ import { useNotesDocuments } from "@/features/notes/workbench/use-notes-documents";
+ import { clearAllPendingNoteSaves } from "@/features/notes/workbench/notes-pending-saves";
+@@ -126,6 +127,52 @@ describe("useNotesDocuments save integrity", () => {
+     }), { seed: 140, numRuns: 20 });
+   });
+ 
++  it("rebases backlink edits on the latest disk document, not a retained earlier revision", async () => {
++    vi.useFakeTimers();
++    const list = vi.spyOn(recoveryStore, "listNotesRecoveryDrafts").mockResolvedValue([]);
++    const capture = vi.spyOn(recoveryStore, "captureNotesRecoveryDraft").mockResolvedValue(true);
++    try {
++      await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 9999 }), fc.boolean(), async (id, revert) => {
++        const targets = ["first", "second", "third"].map((label) => label + id);
++        const source = (target: string) => `# Daily\n\n[[${target}]]`;
++        const fixture = (target: string) => {
++          const snapshot = createSnapshot(source(target));
++          for (const name of targets) {
++            const path = `notes/${name}.md`;
++            snapshot.documents.push(createNoteDocument({ mtime: null, path, rawSource: `# ${name}` }));
++            snapshot.entries.push({ ...snapshot.entries[0], path, name: name + ".md" });
++          }
++          snapshot.backlinks = buildBacklinksIndex(snapshot.documents);
++          return snapshot;
++        };
++        const disk = fixture(targets[1]);
++        const props = {
++          client: createClient({ readFile: vi.fn(async () => source(targets[1])), writeFile: vi.fn() }),
++          workspace: createWorkspace(), refreshSnapshot: vi.fn(async () => disk),
++          searchQuery: "", setErrorMessage: vi.fn(), setWorkspace: vi.fn(),
++        };
++        const { result, rerender, unmount } = renderHook(
++          (snapshot: VaultSnapshot) => useNotesDocuments({ ...props, snapshot }),
++          { initialProps: fixture(targets[0]) },
++        );
++        try {
++          rerender(disk);
++          const target = targets[revert ? 0 : 2];
++          act(() => result.current.handleDocumentChange(NOTE_PATH, source(target)));
++          await act(async () => { await vi.advanceTimersByTimeAsync(390); });
++          const actual = Object.fromEntries(result.current.documents.map((doc) => [doc.path, doc.parsed.backlinks]));
++          expect(actual).toEqual(fixture(target).backlinks);
++        } finally {
++          unmount();
++        }
++      }), { seed: 356, numRuns: 15 });
++    } finally {
++      list.mockRestore();
++      capture.mockRestore();
++      vi.useRealTimers();
++    }
++  });
++
+   it("lets a clean saved editor adopt an external same-fingerprint snapshot and saves against it", async () => {
+     const saved = "# Daily\n\nSaved A";
+     const remote = "# Daily\n\nSaved B";

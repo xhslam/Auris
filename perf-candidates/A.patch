@@ -1,0 +1,381 @@
+diff --git a/electron/main.cjs b/electron/main.cjs
+index 8a2a6bc..6b021a2 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -46,7 +46,6 @@ const {
+   normalizeTerminalString,
+   normalizeTerminalTitle,
+ } = require("./terminal-session-policy.cjs");
+-const { createNotesMcpBridge } = require("./notes-mcp-bridge.cjs");
+ const {
+   createDefaultMcpPolicy,
+   getMcpClientCredentialsPath,
+@@ -54,15 +53,7 @@ const {
+   normalizeMcpPolicy,
+   parseMcpDiscovery,
+ } = require("./auris-mcp-config.cjs");
+-const {
+-  installMcpClient,
+-  listMcpClients,
+-  removeMcpClient,
+-} = require("./auris-mcp-installer.cjs");
+ const { buildCcSwitchImportLink } = require("./ccswitch-link.cjs");
+-const {
+-  createMcpClientCredentialStore,
+-} = require("./mcp/client-credential-store.cjs");
+ const {
+   MEDIA_PROTOCOL_SCHEME,
+   createVideoStreamResponse,
+@@ -78,50 +69,7 @@ const {
+   waitForPort,
+ } = require("./utils/find-open-port.cjs");
+ const { createNextServerLaunchPlan, launchRendererWithRetry } = require("./next-server-launch.cjs");
+-const { createBrowserCapabilities } = require("./browser/browser-capabilities.cjs");
+-const { createBrowserApprovalManager } = require("./browser/browser-approvals.cjs");
+-const { createBrowserAuditLog } = require("./browser/browser-audit.cjs");
+-const { createBrowserCommandDispatcher } = require("./browser/browser-command-dispatcher.cjs");
+-const { createBrowserGrantManager } = require("./browser/browser-grants.cjs");
+-const { createBrowserGrantsIpc } = require("./browser/browser-grants-ipc.cjs");
+-const { createBrowserHumanReclaim } = require("./browser/browser-human-reclaim.cjs");
+-const { createBrowserIpc } = require("./browser/browser-ipc.cjs");
+-const { createBrowserLeaseManager } = require("./browser/browser-lease.cjs");
+ const { createBrowserNavigationPolicy } = require("./browser/browser-navigation-policy.cjs");
+-const { createBrowserOperationGuard } = require("./browser/browser-operation-guard.cjs");
+-const { createBrowserPageExecutor } = require("./browser/browser-page-executor.cjs");
+-const { createBrowserPagePolicy } = require("./browser/browser-page-policy.cjs");
+-const { createBrowserPartitionSelector } = require("./browser/browser-partitions.cjs");
+-const { createBrowserRegistry } = require("./browser/browser-registry.cjs");
+-const {
+-  createBrowserSecurityGates,
+-} = require("./browser/browser-security-gates.cjs");
+-const { createBrowserSecurityIpc } = require("./browser/browser-security-ipc.cjs");
+-const {
+-  createBrowserSessionCapabilities,
+-} = require("./browser/browser-session-capabilities.cjs");
+-const {
+-  createBrowserStateRepository,
+-} = require("./browser/browser-state-repository.cjs");
+-const { createBrowserStatusIpc } = require("./browser/browser-status-ipc.cjs");
+-const { createBrowserStatusService } = require("./browser/browser-status-service.cjs");
+-const { createBrowserSurfaceManager } = require("./browser/browser-surface-manager.cjs");
+-const { createBrowserWindowManager } = require("./browser/browser-window-manager.cjs");
+-const { createBrowserUxPolicy } = require("./browser/browser-ux-policy.cjs");
+-const { createBrowserDialogService } = require("./browser/browser-dialog-service.cjs");
+-const { createBrowserDownloadService } = require("./browser/browser-download-service.cjs");
+-const { createBrowserRecovery } = require("./browser/browser-recovery.cjs");
+-const { createBrowserHibernation } = require("./browser/browser-hibernation.cjs");
+-const {
+-  createBrowserPublicError,
+-} = require("./shared/browser-contract.cjs");
+-const { createKeychainSecretStore } = require("./security/keychain-secret-store.cjs");
+-const { createNiaProviderStore } = require("./nia/nia-provider-store.cjs");
+-const { createNiaProviderRuntime } = require("./nia/nia-provider-runtime.cjs");
+-const { createNiaIpc } = require("./nia/nia-ipc.cjs");
+-const { createNiaDefinitionStore } = require("./nia/nia-definition-store.cjs");
+-const { BUILT_IN_NIA_DEFINITIONS } = require("./shared/nia-builtin-definitions.cjs");
+-const { createNiaWorkflowRuntime } = require("./workflows/nia-workflow-runtime.cjs");
+ const {
+   createCompanionWindow,
+ } = require("./nia/companion/companion-window.cjs");
+@@ -148,15 +96,10 @@ const { createDiagnosticsStore } = require("./nia/companion/diagnostics-store.cj
+ const { createRealtimeCoordinator } = require("./nia/companion/realtime-coordinator.cjs");
+ const { createReminderScheduler } = require("./nia/companion/reminder-scheduler.cjs");
+ const { createCompanionMenuTemplate } = require("./nia/companion/companion-menu.cjs");
+-const { createBrowserWorkflowApiService } = require("./workflows/browser-workflow-api-service.cjs");
+-const { createBrowserWorkflowRuntime } = require("./workflows/browser-workflow-runtime.cjs");
+ const {
+   MAIN_WORKFLOW_RUNTIME_CAPABILITIES,
+   createWorkflowCapabilities,
+ } = require("./workflows/workflow-capabilities.cjs");
+-const { createWorkflowFacade } = require("./workflows/workflow-facade.cjs");
+-const { createWorkflowIpc } = require("./workflows/workflow-ipc.cjs");
+-const { createWorkflowRunRegistry } = require("./workflows/workflow-run-registry.cjs");
+ const { createNotesRecoveryStore } = require("./notes/notes-recovery-store.cjs");
+ const { createNotesRecoveryIpc } = require("./notes/notes-recovery-ipc.cjs");
+ const { normalizePdfExportOptions } = require("./pdf-export-options.cjs");
+@@ -377,6 +320,8 @@ let browserWorkflowRunRegistry = null;
+  */
+ function getNiaDefinitionStore() {
+   if (niaDefinitions) return niaDefinitions;
++  const { createNiaDefinitionStore } = require("./nia/nia-definition-store.cjs");
++  const { BUILT_IN_NIA_DEFINITIONS } = require("./shared/nia-builtin-definitions.cjs");
+   niaDefinitions = createNiaDefinitionStore({
+     baseDir: path.join(app.getPath("userData"), "nia", "definitions"),
+     builtins: BUILT_IN_NIA_DEFINITIONS,
+@@ -423,6 +368,10 @@ function createNiaSecretPersistence(baseDir) {
+ 
+ function initializeNiaSubsystem() {
+   if (niaIpc) return niaIpc;
++  const { createKeychainSecretStore } = require("./security/keychain-secret-store.cjs");
++  const { createNiaProviderStore } = require("./nia/nia-provider-store.cjs");
++  const { createNiaProviderRuntime } = require("./nia/nia-provider-runtime.cjs");
++  const { createNiaIpc } = require("./nia/nia-ipc.cjs");
+   const baseDir = path.join(app.getPath("userData"), "nia");
+   const secretStore = createKeychainSecretStore({
+     persistence: createNiaSecretPersistence(baseDir),
+@@ -700,6 +649,13 @@ async function reviewImportedBrowserWorkflow(summary) {
+ 
+ function initializeWorkflowSubsystem() {
+   if (workflowIpc) return workflowIpc;
++  const { createNiaWorkflowRuntime } = require("./workflows/nia-workflow-runtime.cjs");
++  const { createBrowserWorkflowApiService } = require("./workflows/browser-workflow-api-service.cjs");
++  const { createBrowserWorkflowRuntime } = require("./workflows/browser-workflow-runtime.cjs");
++  const { createWorkflowFacade } = require("./workflows/workflow-facade.cjs");
++  const { createWorkflowIpc } = require("./workflows/workflow-ipc.cjs");
++  const { createBrowserPublicError } = require("./shared/browser-contract.cjs");
++  const { createWorkflowRunRegistry } = require("./workflows/workflow-run-registry.cjs");
+   const niaDefinitionStore = getNiaDefinitionStore();
+   // `prompt` 是合约层用 definition.body 合成好的最终提示词；`input` 只是用户原文。
+   // 必须优先用前者——只发 input 等于把定义的指令整条丢掉（见
+@@ -839,6 +795,8 @@ function requireTrustedMainFrameEvent(event) {
+ 
+ function initializeBrowserStatusSubsystem() {
+   if (browserStatusIpc) return browserStatusIpc;
++  const { createBrowserStatusService } = require("./browser/browser-status-service.cjs");
++  const { createBrowserStatusIpc } = require("./browser/browser-status-ipc.cjs");
+   browserStatusService = createBrowserStatusService({
+     approvals: browserApprovalManager,
+     getMainWindows: () => {
+@@ -869,6 +827,29 @@ function initializeBrowserStatusSubsystem() {
+ 
+ function initializeBrowserSubsystem(targetUrl) {
+   if (browserWindowManager) return browserWindowManager;
++  const { createBrowserCapabilities } = require("./browser/browser-capabilities.cjs");
++  const { createBrowserApprovalManager } = require("./browser/browser-approvals.cjs");
++  const { createBrowserAuditLog } = require("./browser/browser-audit.cjs");
++  const { createBrowserGrantManager } = require("./browser/browser-grants.cjs");
++  const { createBrowserGrantsIpc } = require("./browser/browser-grants-ipc.cjs");
++  const { createBrowserHumanReclaim } = require("./browser/browser-human-reclaim.cjs");
++  const { createBrowserIpc } = require("./browser/browser-ipc.cjs");
++  const { createBrowserLeaseManager } = require("./browser/browser-lease.cjs");
++  const { createBrowserOperationGuard } = require("./browser/browser-operation-guard.cjs");
++  const { createBrowserPagePolicy } = require("./browser/browser-page-policy.cjs");
++  const { createBrowserPartitionSelector } = require("./browser/browser-partitions.cjs");
++  const { createBrowserRegistry } = require("./browser/browser-registry.cjs");
++  const { createBrowserSecurityGates } = require("./browser/browser-security-gates.cjs");
++  const { createBrowserSecurityIpc } = require("./browser/browser-security-ipc.cjs");
++  const { createBrowserSessionCapabilities } = require("./browser/browser-session-capabilities.cjs");
++  const { createBrowserStateRepository } = require("./browser/browser-state-repository.cjs");
++  const { createBrowserSurfaceManager } = require("./browser/browser-surface-manager.cjs");
++  const { createBrowserWindowManager } = require("./browser/browser-window-manager.cjs");
++  const { createBrowserUxPolicy } = require("./browser/browser-ux-policy.cjs");
++  const { createBrowserDialogService } = require("./browser/browser-dialog-service.cjs");
++  const { createBrowserDownloadService } = require("./browser/browser-download-service.cjs");
++  const { createBrowserRecovery } = require("./browser/browser-recovery.cjs");
++  const { createBrowserHibernation } = require("./browser/browser-hibernation.cjs");
+   browserRegistry = createBrowserRegistry();
+   const registry = browserRegistry;
+   browserLeaseManager = createBrowserLeaseManager();
+@@ -1177,6 +1158,8 @@ function syncBrowserMcpDispatcher() {
+     return null;
+   }
+   if (browserMcpDispatcher) return browserMcpDispatcher;
++  const { createBrowserCommandDispatcher } = require("./browser/browser-command-dispatcher.cjs");
++  const { createBrowserPageExecutor } = require("./browser/browser-page-executor.cjs");
+ 
+   if (!browserPageExecutor) {
+     const evidenceDirectory = path.join(app.getPath("userData"), "browser-evidence");
+@@ -1218,6 +1201,7 @@ function syncBrowserMcpDispatcher() {
+ }
+ 
+ async function setBrowserAutomationEnabled(enabled) {
++  const { createBrowserPublicError } = require("./shared/browser-contract.cjs");
+   if (!browserCapabilities?.snapshot()?.securityVerified) {
+     throw createBrowserPublicError("CAPABILITY_NOT_VERIFIED", {
+       capability: "browser-automation",
+@@ -1349,6 +1333,7 @@ function getNotesRecoveryStore() {
+ 
+ function getMcpClientCredentialStore() {
+   if (!mcpClientCredentialStore) {
++    const { createMcpClientCredentialStore } = require("./mcp/client-credential-store.cjs");
+     mcpClientCredentialStore = createMcpClientCredentialStore({
+       registryPath: getMcpClientCredentialsPath(),
+     });
+@@ -1930,6 +1915,8 @@ function getNotesMcpBridge() {
+   if (notesMcpBridge) {
+     return notesMcpBridge;
+   }
++  const { createNotesMcpBridge } = require("./notes-mcp-bridge.cjs");
++  const { createBrowserPublicError } = require("./shared/browser-contract.cjs");
+ 
+   notesMcpBridge = createNotesMcpBridge({
+     cancelBrowserApprovals: (connectionId) =>
+@@ -3711,6 +3698,21 @@ async function launchOwnedRenderer(timeoutMs, signal) {
+     }
+   });
+ 
++  // Browser and Nia contracts parse Zod/YAML on first require. They are needed
++  // only after loadURL. Warm the CJS cache while the child loads Next, not
++  // before Electron readiness or on the first editable frame. Startup still
++  // waits for the same authenticated HTTP proof; spawn alone proves nothing.
++  startedProcess.once("spawn", () => {
++    if (ready || signal.aborted || nextProcess !== startedProcess) return;
++    try {
++      require("./shared/browser-contract.cjs");
++      require("./shared/nia-definition-contract.cjs");
++    } catch (error) {
++      // The owning subsystem still loads and validates its own dependencies.
++      writeStartupLog(`startNextServer:contract-warmup-error ${error?.message ?? error}`);
++    }
++  });
++
+   try {
+     await waitForPort(port, timeoutMs, {
+       signal: AbortSignal.any([signal, lifetime.signal]),
+@@ -4417,18 +4419,21 @@ function registerDesktopHandlers() {
+ 
+   ipcMain.handle("shadowing:notes-mcp:list-clients", async (event) => {
+     requireTrustedDesktopEvent(event);
++    const { listMcpClients } = require("./auris-mcp-installer.cjs");
+     return listMcpClients(getMcpInstallerOptions());
+   });
+ 
+   // 安装与修复是同一个动作：写入/覆盖 auris-notes 这一条，其余配置保持不变。
+   ipcMain.handle("shadowing:notes-mcp:install-client", async (event, clientId) => {
+     requireTrustedDesktopEvent(event);
++    const { installMcpClient, listMcpClients } = require("./auris-mcp-installer.cjs");
+     await installMcpClient(String(clientId), getMcpInstallerOptions());
+     return listMcpClients(getMcpInstallerOptions());
+   });
+ 
+   ipcMain.handle("shadowing:notes-mcp:remove-client", async (event, clientId) => {
+     requireTrustedDesktopEvent(event);
++    const { removeMcpClient, listMcpClients } = require("./auris-mcp-installer.cjs");
+     await removeMcpClient(String(clientId), getMcpInstallerOptions());
+     return listMcpClients(getMcpInstallerOptions());
+   });
+diff --git a/tests/electron/desktop-startup-lifecycle-regression.test.cjs b/tests/electron/desktop-startup-lifecycle-regression.test.cjs
+index 3c29fc2..432f2fd 100644
+--- a/tests/electron/desktop-startup-lifecycle-regression.test.cjs
++++ b/tests/electron/desktop-startup-lifecycle-regression.test.cjs
+@@ -114,7 +114,7 @@ test("only an exact saved Notes route with a configured Vault resumes on launch"
+   assert.equal(choose("/notes", false), "/");
+ });
+ 
+-test("booting the real main entry and building live AI scripts never load the offline HTML parser", () => {
++test("main registration avoids optional subsystems; live AI scripts never load the offline parser", () => {
+   // Run outside Vitest's jsdom environment in a fresh module cache. Stub only the
+   // Electron host and stop before native app readiness; nothing opens or touches a user's Vault.
+   const script = `
+@@ -130,6 +130,9 @@ test("booting the real main entry and building live AI scripts never load the of
+     const load = Module._load;
+     Module._load = function(id, ...args) {
+       if (id === "electron") return host;
++      if (!hooked && ["ws", "zod", "yaml", "smol-toml", "proper-lockfile"].includes(id)) {
++        assert.fail("cold entry imported an optional subsystem before Electron readiness: " + id);
++      }
+       if (id === "jsdom") { requests++; assert(offline, "offline jsdom imported on the desktop/AI live-script startup path"); }
+       return Reflect.apply(load,this,[id,...args]);
+     };
+diff --git a/tests/unit/electron/desktop-startup-window.property.test.ts b/tests/unit/electron/desktop-startup-window.property.test.ts
+new file mode 100644
+index 0000000..64201ca
+--- /dev/null
++++ b/tests/unit/electron/desktop-startup-window.property.test.ts
+@@ -0,0 +1,106 @@
++import { EventEmitter } from "node:events";
++import { readFileSync } from "node:fs";
++import { runInNewContext } from "node:vm";
++import crypto from "node:crypto";
++import fc from "fast-check";
++import { expect, it, vi } from "vitest";
++
++// Execute the production functions, not a separately maintained lifecycle model.
++// Stub only the Electron/process boundary and timing of the readiness response.
++const entry = readFileSync("electron/main.cjs", "utf8");
++function production(name: string) {
++  const match = entry.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, "m"));
++  if (!match) throw new Error("Missing desktop entry function: " + name);
++  return match[0];
++}
++
++function deferred() {
++  let resolve!: () => void;
++  let reject!: (reason: unknown) => void;
++  const promise = new Promise<void>((pass, fail) => { resolve = pass; reject = fail; });
++  return { promise, resolve, reject };
++}
++
++it("only restores the exact Notes route for a configured Vault", () => {
++  const choose = runInNewContext(`${production("getMainWindowStartupRoute")}; getMainWindowStartupRoute`);
++  const route = fc.oneof(fc.constant("/notes"), fc.string(), fc.string().map(s => "/notes?" + s),
++    fc.string().map(s => "/" + s + "/notes"), fc.constantFrom(null, undefined, "/notes/", "/NOTES"));
++  fc.assert(fc.property(route, fc.boolean(), (last, configured) => {
++    expect(choose(last, configured)).toBe(configured && last === "/notes" ? "/notes" : "/");
++  }), { numRuns: 128, seed: 40257 });
++});
++
++// 2ec302b: a second click before loadURL settles must not expose a blank
++// window, start another creation, or steal the first navigation.
++it("joins every overlapping launch even when the single window fails to load", async () => {
++  await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 2, maxLength: 15 }),
++    fc.boolean(), async (yields, fails) => {
++      const loaded = deferred();
++      const open = vi.fn(() => loaded.promise);
++      const focus = vi.fn();
++      const ensure = runInNewContext(`
++        let mainWindow, mainWindowCreationPromise;
++        function createMainWindow() { mainWindow = hidden; return open(); }
++        ${production("focusExistingWindow")}
++        ${production("ensureMainWindow")}
++        ensureMainWindow
++      `, { open, hidden: { focus, show: focus, isDestroyed: () => false, isMinimized: () => false } });
++      const pending: Promise<void>[] = [];
++      for (const pause of yields) {
++        pending.push(ensure());
++        if (pause) await Promise.resolve();
++      }
++      expect(open).toHaveBeenCalledTimes(1);
++      expect(focus).not.toHaveBeenCalled();
++      const error = new Error("fixture load failure");
++      if (fails) loaded.reject(error);
++      else loaded.resolve();
++      for (const outcome of await Promise.allSettled(pending)) {
++        expect(outcome.status).toBe(fails ? "rejected" : "fulfilled");
++        if (outcome.status === "rejected") expect(outcome.reason).toBe(error);
++      }
++    }), { numRuns: 48, seed: 20557 });
++});
++
++// c991662: child spawn is not readiness. Prewarming must be one-shot, must
++// not stand in for the HTTP nonce proof, and must not outlive its launch.
++it("warms only a live child once and never publishes an unauthenticated URL", async () => {
++  await fc.assert(fc.asyncProperty(
++    fc.integer({ min: 0, max: 4 }), fc.boolean(), fc.boolean(),
++    async (spawns, aborted, warmupFails) => {
++      const child = Object.assign(new EventEmitter(), {
++        kill(this: EventEmitter) { this.emit("exit", 0); return true; },
++      });
++      const probe = deferred();
++      const entered = deferred();
++      const imports = vi.fn(() => { if (warmupFails) throw new Error("fixture warmup error"); });
++      const { start, url } = runInNewContext(`
++        let nextProcess, nextServerUrl, nextProcessReady;
++        const app = { isPackaged: true }, isDevMode = false, PROJECT_ROOT = "/fixture";
++        ${production("launchOwnedRenderer")}
++        ({ start: launchOwnedRenderer, url: () => nextServerUrl })
++      `, {
++        crypto, process: { env: {} }, AbortController, AbortSignal, setTimeout, clearTimeout,
++        getNodeCommand: () => "node", findOpenPort: async () => 3000, writeStartupLog() {},
++        createNextServerLaunchPlan: () => ({ type: "utility", env: {} }),
++        utilityProcess: { fork: () => child }, require: imports,
++        waitForPort() { entered.resolve(); return probe.promise; },
++      });
++      const session = new AbortController();
++      const outcome = start(1_000, session.signal);
++      await Promise.race([outcome, entered.promise]);
++      expect(imports).not.toHaveBeenCalled();
++      for (let i = 0; i < spawns; i++) child.emit("spawn");
++      expect(url()).toBeUndefined();
++      expect(imports).toHaveBeenCalledTimes(!spawns ? 0 : warmupFails ? 1 : 2);
++      const stopped = new Error("fixture closed");
++      if (aborted) session.abort(stopped);
++      probe.resolve();
++      if (aborted) await expect(outcome).rejects.toBe(stopped);
++      else await expect(outcome).resolves.toBe("http://127.0.0.1:3000");
++      expect(url()).toBe(aborted ? undefined : "http://127.0.0.1:3000");
++      imports.mockClear();
++      child.emit("spawn");
++      expect(imports).not.toHaveBeenCalled();
++    }), { numRuns: 48, seed: 991662 });
++});

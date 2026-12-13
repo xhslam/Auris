@@ -1,0 +1,323 @@
+diff --git a/electron/notes/notes-recovery-store.cjs b/electron/notes/notes-recovery-store.cjs
+index 6fc2ea6..f0f059e 100644
+--- a/electron/notes/notes-recovery-store.cjs
++++ b/electron/notes/notes-recovery-store.cjs
+@@ -318,6 +318,10 @@ function parseHistoryLines(source) {
+   return events;
+ }
+ 
++function historyDocumentKey(event) {
++  return `${event.vaultRoot ?? ""}\0${event.path}`;
++}
++
+ function reduceHistory(events) {
+   const versions = [];
+   const perDocumentCounts = new Map();
+@@ -327,7 +331,7 @@ function reduceHistory(events) {
+     const event = events[index];
+     if (seenIds.has(event.id)) continue;
+     seenIds.add(event.id);
+-    const documentKey = `${event.vaultRoot ?? ""}\0${event.path}`;
++    const documentKey = historyDocumentKey(event);
+     const count = perDocumentCounts.get(documentKey) ?? 0;
+     if (count >= HISTORY_LIMIT_PER_DOCUMENT) continue;
+     perDocumentCounts.set(documentKey, count + 1);
+@@ -368,7 +372,7 @@ async function appendDurableLine(fileSystem, targetPath, value) {
+         await handle.write("\n");
+       }
+     }
+-    await handle.write(`${JSON.stringify(value)}\n`);
++    await handle.writeFile(`${JSON.stringify(value)}\n`, "utf8");
+     await handle.sync();
+   } finally {
+     await handle.close();
+@@ -469,10 +473,26 @@ function createNotesRecoveryStore({
+     return validSessions;
+   }
+ 
+-  async function maybeCompactHistory(events) {
+-    let stat;
++  // A single bounded memo, never a cache of the Vault or of all historical
++  // bodies. Only valid for this serialized, private log and the same document.
++  // listHistory remains disk-backed. This must never inform write conflicts:
++  // those compare the actual Vault file, even when its metadata is unchanged.
++  let historyHead;
++  async function matchingHead(input) {
++    if (!historyHead || !sameDocument(historyHead.version, input)) return;
++    const stat = await fileSystem.stat(historyPath, { bigint: true }).catch((error) => {
++      if (error?.code !== "ENOENT") throw error;
++    });
++    if (stat && stat.ctimeNs !== undefined && stat.mtimeNs !== undefined &&
++        ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(
++          (key) => stat[key] === historyHead.stat[key],
++        )) return historyHead;
++  }
++
++  async function maybeCompactHistory(events, knownStat) {
++    let stat = knownStat;
+     try {
+-      stat = await fileSystem.stat(historyPath);
++      stat ??= await fileSystem.stat(historyPath);
+     } catch (error) {
+       if (error?.code === "ENOENT") return;
+       throw error;
+@@ -498,6 +518,7 @@ function createNotesRecoveryStore({
+       handle = undefined;
+       await fileSystem.rename(temporaryPath, historyPath);
+       await syncDirectory(fileSystem, directoryPath);
++      return compacted;
+     } finally {
+       await handle?.close().catch(() => undefined);
+       await fileSystem.rm(temporaryPath, { force: true }).catch(() => undefined);
+@@ -602,11 +623,12 @@ function createNotesRecoveryStore({
+         ) {
+           return undefined;
+         }
+-        const events = await readHistoryEvents(fileSystem, historyPath);
+-        const latest = reduceHistory(events).find((version) =>
++        const head = await matchingHead(input);
++        const events = head ? null : await readHistoryEvents(fileSystem, historyPath);
++        const latest = head?.version ?? reduceHistory(events).find((version) =>
+           sameDocument(version, input),
+         );
+-        if (latest?.rawSource === input.rawSource) return latest;
++        if (latest?.rawSource === input.rawSource) return { ...latest };
+ 
+         const version = {
+           id: randomId(),
+@@ -616,8 +638,45 @@ function createNotesRecoveryStore({
+           vaultRoot: input.vaultRoot,
+         };
+         const event = { type: "version", ...version };
++        // Never reuse a memo after a failed or partial write. A new memo is
++        // published only after fsync and, if needed, atomic compaction.
++        historyHead = undefined;
+         await appendDurableLine(fileSystem, historyPath, event);
+-        await maybeCompactHistory([...events, event]);
++        // On Windows the modification timestamp may not settle until close.
++        const stat = await fileSystem.stat(historyPath, { bigint: true });
++        const count = (head?.count ?? events.length) + 1;
++        if (count >= COMPACT_AFTER_LINES ||
++            (stat.size >= COMPACT_AFTER_BYTES && !head?.room)) {
++          const compacted = await maybeCompactHistory(
++            events ? [...events, event] : await readHistoryEvents(fileSystem, historyPath),
++            stat,
++          );
++          const newest = compacted?.at(-1);
++          if (newest?.id === version.id && sameDocument(newest, version) &&
++              newest.rawSource === version.rawSource) {
++            // A compacted log can itself exceed 8 MiB. Further appends to
++            // this document cannot evict anything until one cap is reached.
++            const key = historyDocumentKey(version);
++            const room = Math.min(
++              HISTORY_LIMIT_TOTAL - compacted.length,
++              HISTORY_LIMIT_PER_DOCUMENT -
++                compacted.filter((v) => historyDocumentKey(v) === key).length,
++            );
++            historyHead = {
++              count: compacted.length,
++              room,
++              stat: await fileSystem.stat(historyPath, { bigint: true }),
++              version: { ...version },
++            };
++          }
++        } else {
++          historyHead = {
++            count,
++            room: Math.max(0, (head?.room ?? 0) - 1),
++            stat,
++            version: { ...version },
++          };
++        }
+         return version;
+       });
+     },
+@@ -667,6 +726,7 @@ function createNotesRecoveryStore({
+           value: mergedDrafts.slice(-RECOVERY_LIMIT_TOTAL),
+         });
+ 
++        historyHead = undefined;
+         const existingEvents = await readHistoryEvents(fileSystem, historyPath);
+         const existingIds = new Set(existingEvents.map((event) => event.id));
+         const legacyHistory = Array.isArray(input?.history)
+diff --git a/tests/unit/electron/notes/notes-history-save.property.test.ts b/tests/unit/electron/notes/notes-history-save.property.test.ts
+new file mode 100644
+index 0000000..6ed1781
+--- /dev/null
++++ b/tests/unit/electron/notes/notes-history-save.property.test.ts
+@@ -0,0 +1,175 @@
++import fs from "node:fs/promises";
++import os from "node:os";
++import path from "node:path";
++import fc from "fast-check";
++import { expect, it } from "vitest";
++import { saveNoteToVault } from "@/features/notes/workbench/notes-save-to-vault";
++import { clearAllPendingNoteSaves, hasPendingNoteSave } from "@/features/notes/workbench/notes-pending-saves";
++
++// eslint-disable-next-line @typescript-eslint/no-require-imports
++const { createNotesRecoveryStore } = require("../../../../electron/notes/notes-recovery-store.cjs");
++const doc = { path: "笔记.md", vaultRoot: "/vault" };
++
++async function onDisk(check: (root: string, log: string) => Promise<void>) {
++  const root = await fs.mkdtemp(path.join(os.tmpdir(), "auris-log-"));
++  try {
++    await check(root, path.join(root, "notes-history.jsonl"));
++  } finally {
++    await fs.rm(root, { force: true, recursive: true });
++  }
++}
++
++it("preserves exact history across queued edits, Vault changes, restarts and torn tails", async () => {
++  const edit = fc.record({
++    path: fc.constantFrom("a.md", "笔记.md"),
++    vaultRoot: fc.constantFrom("/vault", "/other"),
++    rawSource: fc.constantFrom("", "保存🌟", "a\r\nb", "v1", "v2"),
++  });
++  await fc.assert(fc.asyncProperty(
++    fc.array(fc.array(edit, { minLength: 1, maxLength: 5 }), { minLength: 2, maxLength: 4 }),
++    async (batches) => onDisk(async (baseDirectory, log) => {
++      const model = new Map<string, string[]>();
++      let store = createNotesRecoveryStore({ baseDirectory });
++      for (const [i, batch] of batches.entries()) {
++        if (i % 2) await fs.appendFile(log, '{"type":"version","broken":');
++        else store = createNotesRecoveryStore({ baseDirectory });
++        const versions = await Promise.all(batch.map((input) => store.recordHistory(input)));
++        // The returned object is caller-owned, not the memo.
++        const final = batch.at(-1)!;
++        const last = versions.at(-1);
++        last.rawSource += "local mutation";
++        const duplicate = await store.recordHistory(final);
++        expect(duplicate.id).toBe(last.id);
++        expect(duplicate.rawSource).toBe(final.rawSource);
++        for (const input of batch) {
++          const key = JSON.stringify([input.path, input.vaultRoot]);
++          const history = model.get(key) ?? [];
++          if (history[0] !== input.rawSource) history.unshift(input.rawSource);
++          model.set(key, history);
++        }
++      }
++      const reopened = createNotesRecoveryStore({ baseDirectory });
++      for (const [key, expected] of model) {
++        const entries = await reopened.listHistory(...JSON.parse(key));
++        expect(entries.map((entry: { rawSource: string }) => entry.rawSource)).toEqual(expected);
++      }
++    }),
++  ), { numRuns: 10, seed: 57001 });
++}, 20_000);
++
++it("invalidates the last record on deletion, truncation, replacement and failed appends", async () => {
++  await onDisk(async (baseDirectory, log) => {
++    let deny = false;
++    const fileSystem = {
++      ...fs,
++      open(target: string, flags: string, mode: number) {
++        if (deny && flags === "a+") throw new Error("disk unavailable");
++        return fs.open(target, flags, mode);
++      },
++    };
++    const store = createNotesRecoveryStore({ baseDirectory, fileSystem });
++    const save = () => store.recordHistory({ ...doc, rawSource: "local" });
++    let last = await save();
++    for (const remove of [() => fs.unlink(log), () => fs.truncate(log, 0)]) {
++      await remove();
++      const current = await save();
++      expect(current.id).not.toBe(last.id);
++      last = current;
++    }
++    const stat = await fs.stat(log);
++    const replacement = (await fs.readFile(log, "utf8")).replace('"local"', '"other"');
++    await fs.writeFile(log + ".new", replacement);
++    await fs.utimes(log + ".new", stat.atime, stat.mtime);
++    await fs.rename(log + ".new", log);
++    expect((await save()).id).not.toBe(last.id);
++    deny = true;
++    await expect(store.recordHistory({ ...doc, rawSource: "retry" })).rejects.toThrow("disk unavailable");
++    deny = false;
++    await store.recordHistory({ ...doc, rawSource: "retry" });
++    const history = await store.listHistory(doc.path, doc.vaultRoot);
++    expect(history.map((entry: { rawSource: string }) => entry.rawSource)).toEqual(["retry", "local", "other"]);
++  });
++});
++
++it("does not reread or rewrite a compacted 8 MiB log until a retention limit is crossed", async () => {
++  await onDisk(async (baseDirectory, log) => {
++    let reads = 0;
++    let rewrites = 0;
++    const fileSystem = {
++      ...fs,
++      readFile(file: string, encoding: "utf8") {
++        if (file === log) reads++;
++        return fs.readFile(file, encoding);
++      },
++      rename(from: string, to: string) {
++        if (to === log) rewrites++;
++        return fs.rename(from, to);
++      },
++    };
++    const seed = Array.from({ length: 47 }, (_, i) => JSON.stringify({
++      ...doc, id: String(i), savedAt: "2026-12-13", type: "version",
++      rawSource: "x".repeat(180 * 1024) + i,
++    }));
++    await fs.writeFile(log, seed.join("\n") + "\n");
++    const store = createNotesRecoveryStore({ baseDirectory, fileSystem });
++    for (const rawSource of ["48", "48", "49", "49", "50", "50"]) {
++      await store.recordHistory({ ...doc, rawSource });
++    }
++    expect({ reads, rewrites }).toEqual({ reads: 1, rewrites: 1 });
++    await store.recordHistory({ ...doc, rawSource: "51" });
++    expect({ reads, rewrites }).toEqual({ reads: 2, rewrites: 2 });
++    const reopened = createNotesRecoveryStore({ baseDirectory });
++    const history = await reopened.listHistory(doc.path, doc.vaultRoot);
++    expect(history).toHaveLength(50);
++    expect(history[0].rawSource).toBe("51");
++    expect(history.at(-1).id).toBe("1");
++  });
++}, 20_000);
++
++it("still compacts at 500 events and retains 250 latest records across Vaults", async () => {
++  await onDisk(async (baseDirectory, log) => {
++    const seed = Array.from({ length: 498 }, (_, i) => JSON.stringify({
++      ...doc, path: i + ".md", id: String(i), savedAt: "2026-12-13", type: "version", rawSource: "hello",
++    }));
++    await fs.writeFile(log, seed.join("\n") + "\n");
++    const store = createNotesRecoveryStore({ baseDirectory });
++    await store.recordHistory({ ...doc, rawSource: "499" });
++    await store.recordHistory({ ...doc, rawSource: "500" });
++    expect((await fs.readFile(log, "utf8")).trim().split("\n")).toHaveLength(250);
++    expect(await store.listHistory("249.md", doc.vaultRoot)).toEqual([]);
++    expect(await store.listHistory("250.md", doc.vaultRoot)).toHaveLength(1);
++    expect(await store.listHistory(doc.path, doc.vaultRoot)).toHaveLength(2);
++  });
++});
++
++it("never lets a warm history substitute for a live disk conflict check", async () => {
++  await onDisk(async (baseDirectory) => {
++    const store = createNotesRecoveryStore({ baseDirectory });
++    const note = path.join(baseDirectory, doc.path);
++    const client = {
++      readFile: () => fs.readFile(note, "utf8"),
++      writeFile: (_path: string, source: string) => fs.writeFile(note, source, "utf8"),
++    };
++    await fc.assert(fc.asyncProperty(fc.string({ maxLength: 30 }), fc.boolean(), async (suffix, manual) => {
++      const expectedRawSource = "A" + suffix;
++      const external = "B" + suffix;
++      const rawSource = "C" + suffix;
++      await fs.writeFile(note, expectedRawSource);
++      const stamp = await fs.stat(note);
++      await store.recordHistory({ ...doc, rawSource: expectedRawSource });
++      await store.captureDraft({ ...doc, rawSource, baseRawSource: expectedRawSource });
++      await fs.writeFile(note, external);
++      await fs.utimes(note, stamp.atime, stamp.mtime);
++      await store.recordHistory({ ...doc, rawSource: expectedRawSource });
++      const saved = await saveNoteToVault(client, {
++        expectedRawSource, path: doc.path, rawSource, saveType: manual ? "manual" : "auto",
++      });
++      expect(saved).toMatchObject({ status: "conflict", currentRawSource: external });
++      expect(hasPendingNoteSave(doc.path)).toBe(false);
++      expect(await fs.readFile(note, "utf8")).toBe(external);
++      await store.clearDraft(doc.path, doc.vaultRoot, expectedRawSource);
++      expect(await store.listDrafts(doc.vaultRoot)).toMatchObject([{ rawSource }]);
++    }), { numRuns: 12, seed: 57002 });
++    clearAllPendingNoteSaves();
++  });
++}, 20_000);

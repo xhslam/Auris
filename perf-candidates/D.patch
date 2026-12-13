@@ -1,0 +1,597 @@
+diff --git a/electron/main.cjs b/electron/main.cjs
+index 8a2a6bc..c903db3 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -5015,12 +5015,13 @@ function registerDesktopHandlers() {
+     });
+   });
+ 
+-  ipcMain.handle("shadowing:vault:copy-file", async (event, fromPath, toPath) => {
++  ipcMain.handle("shadowing:vault:copy-file", async (event, fromPath, toPath, expectedRoot = desktopConfig.vaultPath) => {
+     requireTrustedMainEvent(event);
+-    const { operations } = await getVaultFileOperations();
+     return serializeVaultMutation(async () => {
++      const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
++      assertActiveVaultRoot(vaultPath);
+       await operations.copy(fromPath, toPath);
+-      scheduleVaultChanged();
++      notifyVaultStructure(vaultPath, [toPath]);
+     });
+   });
+ 
+@@ -5030,12 +5031,13 @@ function registerDesktopHandlers() {
+     shell.showItemInFolder(await operations.reveal(relativePath));
+   });
+ 
+-  ipcMain.handle("shadowing:vault:restore-last-deleted", async (event) => {
++  ipcMain.handle("shadowing:vault:restore-last-deleted", async (event, expectedRoot = desktopConfig.vaultPath) => {
+     requireTrustedMainEvent(event);
+-    const { operations } = await getVaultFileOperations();
+     return serializeVaultMutation(async () => {
++      const { operations, vaultPath } = await getVaultFileOperations(expectedRoot);
++      assertActiveVaultRoot(vaultPath);
+       const restoredPath = await operations.restoreLatest();
+-      if (restoredPath) scheduleVaultChanged();
++      if (restoredPath) notifyVaultStructure(vaultPath, [restoredPath]);
+       return restoredPath;
+     });
+   });
+diff --git a/electron/preload.cjs b/electron/preload.cjs
+index 611435d..68265b9 100644
+--- a/electron/preload.cjs
++++ b/electron/preload.cjs
+@@ -633,8 +633,8 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
+       invoke("shadowing:external-markdown:accept-clean-baseline", fileId, rawSource, diskHash),
+   },
+   vault: {
+-    copyFile: (fromPath, toPath) =>
+-      invoke("shadowing:vault:copy-file", fromPath, toPath),
++    copyFile: (fromPath, toPath, expectedRoot) =>
++      invoke("shadowing:vault:copy-file", fromPath, toPath, expectedRoot),
+     createDirectory: (relativePath, expectedRoot, exclusive) =>
+       invoke("shadowing:vault:create-directory", relativePath, expectedRoot, exclusive),
+     createFile: (relativePath, content, expectedRoot) =>
+@@ -665,7 +665,7 @@ contextBridge.exposeInMainWorld("shadowingDesktop", {
+     renameFile: (fromPath, toPath, expectedRoot) =>
+       invoke("shadowing:vault:rename-file", fromPath, toPath, expectedRoot),
+     removeFile: (relativePath, expectedRoot) => invoke("shadowing:vault:remove-file", relativePath, expectedRoot),
+-    restoreLastDeleted: () => invoke("shadowing:vault:restore-last-deleted"),
++    restoreLastDeleted: (expectedRoot) => invoke("shadowing:vault:restore-last-deleted", expectedRoot),
+     revealFile: (relativePath) => invoke("shadowing:vault:reveal-file", relativePath),
+     revealPluginsDirectory: () => invoke("shadowing:vault:reveal-plugins-directory"),
+     trashRoot: (rootPath) => invoke("shadowing:vault:trash-root", rootPath),
+diff --git a/src/features/notes/vault/vault-entry-sort.ts b/src/features/notes/vault/vault-entry-sort.ts
+index 5d259df..4feda56 100644
+--- a/src/features/notes/vault/vault-entry-sort.ts
++++ b/src/features/notes/vault/vault-entry-sort.ts
+@@ -1,11 +1,28 @@
+ import type { VaultEntry } from "@/features/notes/vault/vault-types";
+ 
++function compareEntries(left: VaultEntry, right: VaultEntry) {
++  if (left.kind !== right.kind) {
++    return left.kind === "directory" ? -1 : 1;
++  }
++  return left.path.localeCompare(right.path);
++}
++
+ export function sortVaultEntries(entries: VaultEntry[]) {
+-  return [...entries].sort((left, right) => {
+-    if (left.kind !== right.kind) {
+-      return left.kind === "directory" ? -1 : 1;
+-    }
++  return [...entries].sort(compareEntries);
++}
+ 
+-    return left.path.localeCompare(right.path);
+-  });
++/** Only the fresh array is mutated; insert after ties, as in a stable sort. */
++export function insertVaultEntries(sorted: VaultEntry[], additions: VaultEntry[]) {
++  if (additions.length > 16) return sorted.concat(additions).sort(compareEntries);
++  for (const entry of additions) {
++    let lo = 0;
++    let hi = sorted.length;
++    while (lo < hi) {
++      const middle = lo + Math.floor((hi - lo) / 2);
++      if (compareEntries(sorted[middle], entry) <= 0) lo = middle + 1;
++      else hi = middle;
++    }
++    sorted.splice(lo, 0, entry);
++  }
++  return sorted;
+ }
+diff --git a/src/features/notes/vault/vault-store.ts b/src/features/notes/vault/vault-store.ts
+index 9209c61..884e2f3 100644
+--- a/src/features/notes/vault/vault-store.ts
++++ b/src/features/notes/vault/vault-store.ts
+@@ -11,7 +11,7 @@ import {
+   VAULT_READ_CONCURRENCY,
+   mapWithConcurrency,
+ } from "@/features/notes/vault/map-with-concurrency";
+-import { sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
++import { insertVaultEntries, sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
+ import {
+   getVaultParentPath,
+   isHiddenVaultPath,
+@@ -457,8 +457,12 @@ export function createVaultStore(
+       } else changes.set(path, null);
+     }
+     const removed = new Set(fetched.filter(({ entry }) => !entry).map(({ path }) => path));
++    // Deleting one ordinary file cannot remove descendants. A directory
++    // boundary must include the slash ("notes" must never match "notes2").
++    const removedPrefixes = [...removed].filter((path) => lookup(path)?.kind !== "file").map((path) => path + "/");
+     const removedAncestor = (path: string) => {
+-      if (!removed.size) return false;
++      if (!removedPrefixes.length) return false;
++      if (removedPrefixes.length <= 16) return removedPrefixes.some((prefix) => path.startsWith(prefix));
+       for (let parent = getVaultParentPath(path); parent; parent = getVaultParentPath(parent)) {
+         if (removed.has(parent)) return true;
+       }
+@@ -476,8 +480,9 @@ export function createVaultStore(
+       // reconciliation, not silently replacing the subtree with an empty one.
+       const observed = new Set(children.map((child) => normalizeVaultPath(`${path}/${child}`)));
+       if ([...observed].some((child) => !resultingEntry(child))) return null;
++      const prefix = path + "/";
+       for (const previous of snapshot.entries) {
+-        if (getVaultParentPath(previous.path) === path &&
++        if (previous.path.startsWith(prefix) && getVaultParentPath(previous.path) === path &&
+             resultingEntry(previous.path) && !observed.has(previous.path)) return null;
+       }
+       for (const [changedPath, entry] of changes) {
+@@ -512,16 +517,52 @@ export function createVaultStore(
+       }
+     }
+     loaded.forEach(storeLoadedEntry);
+-    let entries = snapshot.entries.flatMap((entry) => {
+-      const next = resultingEntry(entry.path);
+-      return next ? [next] : [];
+-    });
+-    if (changedShape) entries = sortVaultEntries([...entries, ...fetched.flatMap(({ path, entry }) =>
+-      entry && !lookup(path) ? [changes.get(path)!] : [])]);
++    // Unchanged rows are already sorted. Avoid splitting every path and
++    // sorting the entire Vault on every single-file create or trash.
++    const additions: VaultEntry[] = [];
++    let entries = snapshot.entries.slice();
++    for (const [path, entry] of changes) {
++      if (!entry) continue;
++      const index = entryPositions.get(path);
++      if (index === undefined) additions.push(entry);
++      else entries[index] = entry;
++    }
++    if (removed.size) entries = entries.filter(({ path }) => !removed.has(path) && !removedAncestor(path));
++    if (additions.length) entries = insertVaultEntries(entries, additions);
+     fullyIndexed = entries.every((entry) => !isEditableFile(entry) || documentCache.has(entry.path));
+     return publish(entries);
+   }
+ 
++  // An external add may be the only half of a rename reported by fs.watch.
++  // Keep an authoritative names walk in that case, but a cold 10k tree
++  // doesn't need 10k stat calls. Re-check *all* previously known metadata,
++  // hydrated notes, and named paths. Manual refresh and full rebuild keep
++  // their complete metadata; never trust a partial probe on error.
++  async function listAfterWatch(root: string, options: VaultRefreshOptions): Promise<VaultEntry[] | null> {
++    const statEntry = client.statEntry;
++    if (!statEntry || !options.changedPaths?.length || options.forceReload || options.loadAll ||
++        snapshot.entries.length < 512 || documentCache.size > 64) return null;
++    const check = new Set([...documentCache.keys(), ...options.changedPaths.map(normalizeVaultPath),
++      ...(options.eagerPaths ?? []).map(normalizeVaultPath)]);
++    for (const entry of snapshot.entries) {
++      if (entry.kind === "file" && (entry.size !== null || entry.mtime !== null)) check.add(entry.path);
++      if (check.size > 64) return null;
++    }
++
++    const listing = await client.listEntries(root, "names-only");
++    requireSameRoot(root);
++    const probes = listing.filter((entry) => check.has(entry.path) && entry.kind === "file");
++    const facts = await mapWithConcurrency(probes, VAULT_READ_CONCURRENCY,
++      (entry) => statEntry(entry.path, root)).catch(() => null);
++    requireSameRoot(root);
++    if (!facts || facts.some((entry, i) => entry?.kind !== "file" || entry.path !== probes[i].path)) {
++      stats.listEntriesCalls += 1; // the caller will request a complete listing
++      return null;
++    }
++    const metadata = new Map(facts.map((entry) => [entry!.path, entry!]));
++    return listing.map((entry) => metadata.get(entry.path) ?? entry);
++  }
++
+   async function performRefresh(options: VaultRefreshOptions = {}): Promise<VaultSnapshot> {
+     syncRoot();
+     if (options.changedPaths && options.structuralPaths?.length && !options.loadAll && !options.forceReload) {
+@@ -539,16 +580,18 @@ export function createVaultStore(
+ 
+     const expectedRoot = client.rootPath;
+     // No cached metadata exists for a fresh root. Loading formats, recovery,
+-    // and file actions only need its authoritative names/paths. Full metadata
+-    // is still used on later listings and for an explicit rebuild/export.
++    // and file actions only need its authoritative names/paths. Explicit
++    // refresh/rebuilds and warm listings still request complete metadata.
+     const initialDesktopListing = client.rootScopedIo && expectedRoot !== null &&
+       snapshot.generatedAt === UNLISTED_AT && !options.loadAll;
+     const namesOnly = initialDesktopListing && client.statEntry && !options.forceReload;
+-    const rawEntries = client.rootScopedIo && expectedRoot === null
++    const watchListing = options.changedPaths?.length && client.rootScopedIo && expectedRoot !== null && !initialDesktopListing
++      ? await listAfterWatch(expectedRoot, options) : null;
++    const rawEntries = watchListing ?? (client.rootScopedIo && expectedRoot === null
+       ? []
+       : namesOnly
+         ? await client.listEntries(expectedRoot, "names-only")
+-        : await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined);
++        : await client.listEntries(client.rootScopedIo ? expectedRoot ?? undefined : undefined));
+     // During initial startup the directory-info request may resolve in parallel.
+     if (expectedRoot !== null) requireSameRoot(expectedRoot);
+     syncRoot();
+diff --git a/src/features/notes/vault/vault-types.ts b/src/features/notes/vault/vault-types.ts
+index 8275318..1e7579a 100644
+--- a/src/features/notes/vault/vault-types.ts
++++ b/src/features/notes/vault/vault-types.ts
+@@ -65,7 +65,7 @@ export type VaultClient = {
+   rootScopedIo?: true;
+   statEntry?: (path: string, expectedRoot?: string, inspectDirectory?: boolean) =>
+     Promise<(VaultEntry & { directoryChildren?: readonly string[] | null }) | null>;
+-  copyEntry?: (fromPath: string, toPath: string) => Promise<void>;
++  copyEntry?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+   createDirectory: (path: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
+   // Create without replacing an existing file. Returns only newly created parent paths.
+   createFile?: (path: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
+@@ -74,7 +74,7 @@ export type VaultClient = {
+   moveEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+   readFile: (path: string, expectedRoot?: string) => Promise<string | null>;
+   renameEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+-  restoreLastDeletedEntry?: () => Promise<string | null>;
++  restoreLastDeletedEntry?: (expectedRoot?: string) => Promise<string | null>;
+   revealEntry?: (path: string) => Promise<void>;
+   rootPath: string | null;
+   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
+diff --git a/src/features/notes/workbench/use-notes-actions.ts b/src/features/notes/workbench/use-notes-actions.ts
+index 34c463e..113713b 100644
+--- a/src/features/notes/workbench/use-notes-actions.ts
++++ b/src/features/notes/workbench/use-notes-actions.ts
+@@ -717,6 +717,8 @@ export function useNotesActions(input: UseNotesActionsInput) {
+   );
+ 
+   const handleCopyPath = useCallback(async (path: string) => {
++    const root = renderedRoot;
++    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return;
+     if (!client.copyEntry) {
+       setErrorMessage("当前运行环境不支持复制文件。");
+       return;
+@@ -726,16 +728,12 @@ export function useNotesActions(input: UseNotesActionsInput) {
+       vaultStore.getSnapshot().entries.map((entry) => entry.path),
+     );
+     try {
+-      await client.copyEntry(path, nextPath);
+-      await refreshSnapshot({
+-        eagerPaths: [nextPath],
+-        showLoading: false,
+-      });
+-      setErrorMessage(null);
++      await client.copyEntry(path, nextPath, client.rootScopedIo ? root ?? undefined : undefined);
++      if (await refreshCreated(nextPath, root, true)) setErrorMessage(null);
+     } catch (error) {
+-      setErrorMessage(error instanceof Error ? error.message : "复制失败");
++      if (client.rootPath === root) setErrorMessage(error instanceof Error ? error.message : "复制失败");
+     }
+-  }, [client, refreshSnapshot, setErrorMessage, vaultStore]);
++  }, [client, refreshCreated, renderedRoot, setErrorMessage, vaultStore]);
+ 
+   const handleRevealPath = useCallback(async (path: string) => {
+     try {
+@@ -748,22 +746,26 @@ export function useNotesActions(input: UseNotesActionsInput) {
+   }, [client, setErrorMessage]);
+ 
+   const handleRestoreLastDeleted = useCallback(async () => {
++    const root = renderedRoot;
++    if (client.rootPath !== root || (client.rootScopedIo && root === null)) return;
+     try {
+-      const restoredPath = await client.restoreLastDeletedEntry?.();
++      const restoredPath = await client.restoreLastDeletedEntry?.(client.rootScopedIo ? root ?? undefined : undefined);
++      if (client.rootPath !== root) return;
+       if (!restoredPath) {
+         setErrorMessage("回收站中没有可恢复的项目。");
+         return;
+       }
+-      await refreshSnapshot({
+-        eagerPaths: [restoredPath],
+-        showLoading: false,
+-      });
+-      setWorkspace((current) => openWorkspacePath(current, restoredPath));
++      if (!(await refreshCreated(restoredPath, root, true))) return;
++      const snapshot = vaultStore.getSnapshot();
++      if (client.rootPath !== root || snapshot.rootPath !== root) return;
++      if (snapshot.entries.some((entry) => entry.path === restoredPath && entry.kind === "file")) {
++        setWorkspace((current) => openWorkspacePath(current, restoredPath));
++      }
+       setErrorMessage(null);
+     } catch (error) {
+-      setErrorMessage(error instanceof Error ? error.message : "恢复失败");
++      if (client.rootPath === root) setErrorMessage(error instanceof Error ? error.message : "恢复失败");
+     }
+-  }, [client, refreshSnapshot, setErrorMessage, setWorkspace]);
++  }, [client, refreshCreated, renderedRoot, setErrorMessage, setWorkspace, vaultStore]);
+ 
+   // ── Delete any path ───────────────────────────────────────────────────────
+   const handleDeletePath = useCallback(async (
+diff --git a/src/features/notes/workbench/use-notes-runtime.ts b/src/features/notes/workbench/use-notes-runtime.ts
+index cf32dd0..728d83c 100644
+--- a/src/features/notes/workbench/use-notes-runtime.ts
++++ b/src/features/notes/workbench/use-notes-runtime.ts
+@@ -443,6 +443,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
+       change?.structuralPaths?.forEach((path) => structuralPaths.add(path));
+       change?.paths.forEach((path) => pendingPaths.add(path));
+       if (debounceTimer) return;
++      // Native fs.watch signals are already batched. Don't debounce desktop twice.
+       debounceTimer = setTimeout(async () => {
+         debounceTimer = null;
+         const rootChanged = client.rootPath !== pendingRoot;
+@@ -463,7 +464,7 @@ export function useNotesRuntime(prioritizeLastNote = true) {
+           showLoading: false,
+         });
+         if (metadataChanged || result || (!full && paths.length > 0)) bumpNotesMediaReloadKey();
+-      }, 75);
++      }, client.rootScopedIo ? 0 : 75);
+     });
+ 
+     return () => {
+diff --git a/src/platform/desktop/desktop-bridge.ts b/src/platform/desktop/desktop-bridge.ts
+index 71a0885..fa869af 100644
+--- a/src/platform/desktop/desktop-bridge.ts
++++ b/src/platform/desktop/desktop-bridge.ts
+@@ -804,7 +804,7 @@ export type DesktopBridge = {
+     updateBuffer: (fileId: string, rawSource: string) => Promise<void>;
+   };
+   vault: {
+-    copyFile?: (fromPath: string, toPath: string) => Promise<void>;
++    copyFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+     createDirectory?: (relativePath: string, expectedRoot?: string, exclusive?: boolean) => Promise<void>;
+     createFile?: (relativePath: string, content: string, expectedRoot?: string) => Promise<readonly string[]>;
+     getDirectoryInfo: () => Promise<DesktopVaultDirectoryInfo>;
+@@ -821,7 +821,7 @@ export type DesktopBridge = {
+     readFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
+     renameFile?: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+     removeFile: (relativePath: string, expectedRoot?: string) => Promise<void>;
+-    restoreLastDeleted?: () => Promise<string | null>;
++    restoreLastDeleted?: (expectedRoot?: string) => Promise<string | null>;
+     revealFile?: (relativePath: string) => Promise<void>;
+     revealPluginsDirectory: () => Promise<void>;
+     // 将整个已授权 Vault 根移入系统回收站，同时取消授权并切换离开活动根。
+diff --git a/src/platform/desktop/vault-client.ts b/src/platform/desktop/vault-client.ts
+index fda4ef5..d6d7b08 100644
+--- a/src/platform/desktop/vault-client.ts
++++ b/src/platform/desktop/vault-client.ts
+@@ -25,8 +25,8 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
+   let rootRequest = 0;
+   const client: DesktopVaultClient = {
+     rootScopedIo: true,
+-    async copyEntry(fromPath: string, toPath: string) {
+-      await service.copyEntry(fromPath, toPath);
++    async copyEntry(fromPath, toPath, expectedRoot = client.rootPath ?? undefined) {
++      await service.copyEntry(fromPath, toPath, expectedRoot);
+     },
+     async createDirectory(path, expectedRoot = client.rootPath ?? undefined, exclusive) {
+       await service.createDirectory(path, expectedRoot, exclusive);
+@@ -85,8 +85,8 @@ export function createDesktopVaultClient(service: DesktopVaultService): DesktopV
+     async renameEntry(fromPath: string, toPath: string, expectedRoot?: string) {
+       await service.renameMarkdownFile(fromPath, toPath, expectedRoot ?? client.rootPath ?? undefined);
+     },
+-    async restoreLastDeletedEntry() {
+-      return service.restoreLastDeletedEntry();
++    async restoreLastDeletedEntry(expectedRoot = client.rootPath ?? undefined) {
++      return service.restoreLastDeletedEntry(expectedRoot);
+     },
+     async revealEntry(path: string) {
+       await service.revealEntry(path);
+diff --git a/src/platform/desktop/vault-service.ts b/src/platform/desktop/vault-service.ts
+index fabcde0..b361873 100644
+--- a/src/platform/desktop/vault-service.ts
++++ b/src/platform/desktop/vault-service.ts
+@@ -8,7 +8,7 @@ import type {
+ import type { NotesDirectoryInfo } from "@/features/notes/note-types";
+ 
+ export type DesktopVaultService = {
+-  copyEntry: (fromPath: string, toPath: string) => Promise<void>;
++  copyEntry: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+   createDirectory: NonNullable<DesktopBridge["vault"]["createDirectory"]>;
+   createFile?: DesktopBridge["vault"]["createFile"];
+   getDirectoryInfo: () => Promise<NotesDirectoryInfo>;
+@@ -22,7 +22,7 @@ export type DesktopVaultService = {
+   readMarkdownFile: (relativePath: string, expectedRoot?: string) => Promise<string | null>;
+   renameMarkdownFile: (fromPath: string, toPath: string, expectedRoot?: string) => Promise<void>;
+   removeMarkdownFile: DesktopBridge["vault"]["removeFile"];
+-  restoreLastDeletedEntry: () => Promise<string | null>;
++  restoreLastDeletedEntry: (expectedRoot?: string) => Promise<string | null>;
+   revealEntry: (relativePath: string) => Promise<void>;
+   saveMarkdownFile: (relativePath: string, content: string, expectedRoot?: string) => Promise<void>;
+   subscribeToChanges: (listener: (change?: VaultChange) => void) => () => void;
+@@ -78,11 +78,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
+     : {};
+ 
+   return {
+-    async copyEntry(fromPath: string, toPath: string) {
+-      await requireVaultCapability(bridge.vault.copyFile, "copyFile")(
+-        fromPath,
+-        toPath,
+-      );
++    async copyEntry(fromPath, toPath, ...options) {
++      await requireVaultCapability(bridge.vault.copyFile, "copyFile")(fromPath, toPath, ...options);
+     },
+     async createDirectory(relativePath, ...options) {
+       await requireVaultCapability(bridge.vault.createDirectory, "createDirectory")(relativePath, ...options);
+@@ -116,11 +113,8 @@ export function createDesktopVaultService(bridge: DesktopBridge): DesktopVaultSe
+     async removeMarkdownFile(relativePath, ...options) {
+       await bridge.vault.removeFile(relativePath, ...options);
+     },
+-    async restoreLastDeletedEntry() {
+-      return requireVaultCapability(
+-        bridge.vault.restoreLastDeleted,
+-        "restoreLastDeleted",
+-      )();
++    async restoreLastDeletedEntry(...options) {
++      return requireVaultCapability(bridge.vault.restoreLastDeleted, "restoreLastDeleted")(...options);
+     },
+     async revealEntry(relativePath: string) {
+       await requireVaultCapability(bridge.vault.revealFile, "revealFile")(
+diff --git a/tests/unit/notes/desktop-vault-service.test.ts b/tests/unit/notes/desktop-vault-service.test.ts
+index 2fd80ea..bb4a3fa 100644
+--- a/tests/unit/notes/desktop-vault-service.test.ts
++++ b/tests/unit/notes/desktop-vault-service.test.ts
+@@ -96,6 +96,15 @@ describe("desktop vault service", () => {
+     expect(typeof service.renameMarkdownFile).toBe("function");
+   });
+ 
++  it("threads the originating root through serialized copies and restores", async () => {
++    const bridge = createBridge();
++    const service = createDesktopVaultService(bridge);
++    await service.copyEntry("a.md", "b.md", "C:/vault");
++    await service.restoreLastDeletedEntry("C:/vault");
++    expect(bridge.vault?.copyFile).toHaveBeenCalledWith("a.md", "b.md", "C:/vault");
++    expect(bridge.vault?.restoreLastDeleted).toHaveBeenCalledWith("C:/vault");
++  });
++
+   it("adapts copy, reveal, and recoverable delete capabilities", async () => {
+     const bridge = createBridge();
+     const service = createDesktopVaultService(bridge);
+diff --git a/tests/unit/notes/notes-delete-integrity.test.tsx b/tests/unit/notes/notes-delete-integrity.test.tsx
+index 0772835..73fd3e3 100644
+--- a/tests/unit/notes/notes-delete-integrity.test.tsx
++++ b/tests/unit/notes/notes-delete-integrity.test.tsx
+@@ -64,6 +64,33 @@ describe("deleting notes safely", () => {
+   beforeEach(() => { window.localStorage.clear(); window.shadowingDesktop = undefined; resetNotesRecoveryMigrationForTests(); });
+   afterEach(() => { vi.useRealTimers(); clearAllPendingNoteSaves(); });
+ 
++  it("refreshes only the committed copy/restore path and scopes both actions to the rendered Vault", async () => {
++    const { result, client, refresh, files } = fixture();
++    let copied = "";
++    client.copyEntry = vi.fn(async (from, to) => { files.set(to, files.get(from)!); copied = to; });
++    client.restoreLastDeletedEntry = vi.fn(async () => { files.set("恢复.md", BODY); return "恢复.md"; });
++    await act(async () => result.current.handleCopyPath(NOTE));
++    expect(client.copyEntry).toHaveBeenCalledWith(NOTE, copied, ROOT);
++    expect(refresh).toHaveBeenLastCalledWith({
++      changedPaths: [copied], structuralPaths: [copied], eagerPaths: [copied], expectedRoot: ROOT, showLoading: false,
++    });
++    await act(async () => result.current.handleRestoreLastDeleted());
++    expect(client.restoreLastDeletedEntry).toHaveBeenCalledWith(ROOT);
++    expect(refresh).toHaveBeenLastCalledWith({
++      changedPaths: ["恢复.md"], structuralPaths: ["恢复.md"], eagerPaths: ["恢复.md"], expectedRoot: ROOT, showLoading: false,
++    });
++    expect(result.current.workspace.activePath).toBe("恢复.md");
++  });
++
++  it.each(["copy", "restore"])("does not reopen another root after a slow %s", async (action) => {
++    const { result, client, refresh } = fixture();
++    client.copyEntry = vi.fn(async () => { client.rootPath = "D:/another"; });
++    client.restoreLastDeletedEntry = vi.fn(async () => { client.rootPath = "D:/another"; return "恢复.md"; });
++    await act(async () => action === "copy" ? result.current.handleCopyPath(NOTE) : result.current.handleRestoreLastDeleted());
++    expect(refresh).not.toHaveBeenCalled();
++    expect(result.current.workspace.activePath).toBe(NOTE);
++  });
++
+   it("flushes dirty descendants into trash, removes all of their tabs, and leaves a sibling prefix alone", async () => {
+     const child = "课本/下册/第二篇.md";
+     const sibling = "课本外/第三篇.md";
+diff --git a/tests/unit/notes/vault-structural-refresh.property.test.ts b/tests/unit/notes/vault-structural-refresh.property.test.ts
+index 711f6f3..219935d 100644
+--- a/tests/unit/notes/vault-structural-refresh.property.test.ts
++++ b/tests/unit/notes/vault-structural-refresh.property.test.ts
+@@ -1,5 +1,6 @@
+ import fc from "fast-check";
+ import { expect, it, vi } from "vitest";
++import { insertVaultEntries, sortVaultEntries } from "@/features/notes/vault/vault-entry-sort";
+ import { createVaultStore } from "@/features/notes/vault/vault-store";
+ import type { VaultClient, VaultEntry } from "@/features/notes/vault/vault-types";
+ 
+@@ -137,3 +138,96 @@ it("matches full reloads through generated create, duplicate-signal and trash se
+     }
+   }), { numRuns: 45 });
+ });
++
++function sparseVault(count: number) {
++  const { client, disk } = fixture();
++  for (let i = 0; i < count; i++) disk.set(`Stock-${i}.md`, { kind: "file", body: "# Stock" });
++  const list = client.listEntries;
++  client.listEntries = vi.fn<VaultClient["listEntries"]>(async (root, metadata) => {
++    const entries = await list(root);
++    return metadata === "names-only" ? entries.map((e) => ({ ...e, mtime: null, size: null })) : entries;
++  });
++  return { client, disk, store: createVaultStore(client) };
++}
++
++it("does one names-only walk and two probes for a 10k external add, without losing an unseen removal", async () => {
++  const { client, disk, store } = sparseVault(10_000);
++  await store.refresh({ eagerPaths: ["Stock-0.md"] });
++  vi.mocked(client.statEntry!).mockClear();
++  vi.mocked(client.readFile).mockClear();
++  vi.mocked(client.listEntries).mockClear();
++  disk.delete("Stock-1.md");
++  await client.writeFile("导入.md", "# 新增");
++  const next = await store.refresh({ changedPaths: ["导入.md", "导入.md"] });
++  expect(next.entries.length).toBe(10_000);
++  expect(next.entries.some((e) => e.path === "Stock-1.md")).toBe(false);
++  expect(next.documents).toContainEqual(expect.objectContaining({ path: "导入.md", rawSource: "# 新增" }));
++  expect(client.listEntries).toHaveBeenCalledExactlyOnceWith("/vault", "names-only");
++  expect(client.statEntry).toHaveBeenCalledTimes(2);
++  expect(client.readFile).toHaveBeenCalledExactlyOnceWith("导入.md", "/vault");
++});
++
++it("reconciles one-sided rename, external deletion, duplicate events and same-size edits with an independent full walk", async () => {
++  await fc.assert(fc.asyncProperty(
++    fc.constantFrom("old-only", "new-only", "both", "delete", "folder"),
++    fc.integer({ min: 2, max: 511 }), fc.constantFrom("apple", "中文", "a b"), fc.boolean(),
++    async (event, index, name, sameSizeEdit) => {
++      const { client, disk, store } = sparseVault(512);
++      const from = `Stock-${index}.md`;
++      const to = `${name}.md`;
++      const keep = "Stock-0.md";
++      await store.refresh({ eagerPaths: [keep, from] });
++      vi.mocked(client.listEntries).mockClear();
++      disk.delete(from);
++      if (event !== "delete") await client.writeFile(to, "# New\n[[Stock-0]]");
++      const changedPaths = event === "new-only" ? [to] : event === "both" ? [from, to] : [from];
++      if (event === "folder") {
++        await client.createDirectory(name);
++        await client.writeFile(name + "/子.md", "# Nested");
++        changedPaths.splice(0, 1, name);
++      }
++      if (sameSizeEdit) { await client.writeFile(keep, "# Other"); changedPaths.push(keep); }
++      const actual = await store.refresh({ changedPaths: [...changedPaths, ...changedPaths] });
++      expect(client.listEntries).toHaveBeenCalledExactlyOnceWith("/vault", "names-only");
++      const expected = await createVaultStore(client).refresh({
++        forceReload: true, eagerPaths: [keep, from, ...changedPaths],
++      });
++      expect(actual.entries.map((e) => e.path)).toEqual(expected.entries.map((e) => e.path));
++      expect(actual.documents).toEqual(expected.documents);
++      expect(actual.backlinks).toEqual(expected.backlinks);
++    },
++  ), { numRuns: 32, seed: 57100 });
++});
++
++it("does not publish partial metadata or cross roots on an uncertain external event", async () => {
++  const { client, store } = sparseVault(512);
++  await store.refresh({ eagerPaths: ["Stock-0.md"] });
++  vi.mocked(client.listEntries).mockClear();
++  await client.writeFile("new.md", "# New");
++  vi.mocked(client.statEntry!).mockRejectedValueOnce(new Error("EACCES"));
++  const complete = await store.refresh({ changedPaths: ["new.md"] });
++  expect(client.listEntries).toHaveBeenCalledTimes(2);
++  expect(complete.entries.every((e) => e.size !== null)).toBe(true);
++
++  const other = sparseVault(512);
++  const original = await other.store.refresh();
++  await other.client.writeFile("new.md", "# New");
++  vi.mocked(other.client.statEntry!).mockImplementationOnce(async () => {
++    other.client.rootPath = "/another";
++    return null;
++  });
++  await expect(other.store.refresh({ changedPaths: ["new.md"] })).rejects.toThrow(/root changed/);
++  expect(original.entries.some((e) => e.path === "new.md")).toBe(false);
++});
++
++it("preserves stable directory-first order for both incremental insert and batch sort, even on collation ties", () => {
++  const entry = fc.record({
++    kind: fc.constantFrom("file" as const, "directory" as const),
++    path: fc.constantFrom("Å", "A\u030a", "中文", "A", "a", "课本/第一页.md", "课本外"),
++    name: fc.string({ maxLength: 4 }), size: fc.nat(), mtime: fc.constant(null),
++  });
++  fc.assert(fc.property(fc.array(entry), fc.array(entry, { maxLength: 32 }), (before, incoming) => {
++    const initial = sortVaultEntries(before);
++    expect(insertVaultEntries(initial.slice(), incoming)).toEqual(sortVaultEntries(initial.concat(incoming)));
++  }), { numRuns: 100 });
++});

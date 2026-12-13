@@ -1,0 +1,276 @@
+diff --git a/src/components/notes-v2/notes-rich-editor-pane.tsx b/src/components/notes-v2/notes-rich-editor-pane.tsx
+index 4b36471..21469b6 100644
+--- a/src/components/notes-v2/notes-rich-editor-pane.tsx
++++ b/src/components/notes-v2/notes-rich-editor-pane.tsx
+@@ -167,24 +167,31 @@ function getLineFromPosition(doc: ProseMirrorNode, position: number) {
+   return getLineAndColumnFromPosition(doc, position).line;
+ }
+ 
++const highlightedBlocks = new WeakMap<EditorView, HTMLElement>();
++
+ function updateActiveRichBlock(
+   view: EditorView,
+   options: { focusMode: boolean; typewriterMode: boolean },
+ ) {
+-  view.dom
+-    .querySelectorAll(".notes-v2__rich-active-block")
+-    .forEach((element) =>
+-      element.classList.remove("notes-v2__rich-active-block"),
+-    );
++  // Ordinary editing must not scan the entire DOM on each transaction.
++  const previous = highlightedBlocks.get(view);
++  if (!options.focusMode && !options.typewriterMode && !previous) return;
+   const node = view.domAtPos(view.state.selection.from).node;
+   let element =
+     node instanceof HTMLElement ? node : node.parentElement;
+   while (element && element.parentElement !== view.dom) {
+     element = element.parentElement;
+   }
++  if (previous && (!options.focusMode || previous !== element)) {
++    previous.classList.remove("notes-v2__rich-active-block");
++    highlightedBlocks.delete(view);
++  }
+   if (!element) return;
+   if (options.focusMode) {
+-    element.classList.add("notes-v2__rich-active-block");
++    if (!element.classList.contains("notes-v2__rich-active-block")) {
++      element.classList.add("notes-v2__rich-active-block");
++    }
++    highlightedBlocks.set(view, element);
+   }
+   if (options.typewriterMode) {
+     element.scrollIntoView?.({ block: "center", inline: "nearest" });
+@@ -968,7 +975,9 @@ export function NotesRichEditorPane({
+       const pendingSource = pendingImeSourceRef.current;
+       pendingImeSourceRef.current = null;
+ 
+-      if (pendingSource !== null) {
++      // A blur or explicit source read can have staged interim pinyin.
++      // A later transaction supersedes it; publish only the final candidate.
++      if (pendingSource !== null && !isDirtyRef.current) {
+         onDocumentChangeRef.current(pendingSource);
+       }
+     };
+@@ -996,7 +1005,8 @@ export function NotesRichEditorPane({
+     const handleCompositionStart = () => {
+       imeCompositionTokenRef.current += 1;
+       isImeCompositionRef.current = true;
+-      pendingImeSourceRef.current = null;
++      // Keep a staged value if a second composition starts before the first
++      // one's animation frame. A newer edit or a path change supersedes it.
+       imeCompositionDataRef.current = "";
+       imeCompositionStartRef.current = view.state.selection.from;
+     };
+@@ -1306,9 +1316,14 @@ export function NotesRichEditorPane({
+               window.clearTimeout(trailingFlushTimerRef.current);
+             }
+ 
+-            trailingFlushTimerRef.current = window.setTimeout(() => {
+-              flushLatestEditorSource();
+-            }, 80);
++            // Never serialize the whole draft on a pause inside composition.
++            // compositionend owns the trailing flush; blur/save still flush now.
++            trailingFlushTimerRef.current = isImeCompositionRef.current
++              ? null
++              : window.setTimeout(() => {
++                  trailingFlushTimerRef.current = null;
++                  if (!isImeCompositionRef.current) flushLatestEditorSource();
++                }, 80);
+           }
+           const selection = getSelectionState(currentView);
+           onSelectionStateChangeRef.current?.(selection);
+@@ -1391,14 +1406,14 @@ export function NotesRichEditorPane({
+       return;
+     }
+ 
+-    const currentSource = serializeNotesRichMarkdown(view.state.doc);
+-    const hasNewExternalSource =
+-      lastAppliedSourceRef.current !== wysiwygDocumentSource;
+     const documentPathChanged = lastDocumentPathRef.current !== document.path;
+ 
++    // A parent echo of our own flush is by far the most common update.
++    // Serializing again here would block paint in a layout effect.
+     if (
+-      lastDocumentPathRef.current === document.path &&
+-      (!hasNewExternalSource || currentSource === wysiwygDocumentSource)
++      !documentPathChanged &&
++      (lastAppliedSourceRef.current === wysiwygDocumentSource ||
++        serializeNotesRichMarkdown(view.state.doc) === wysiwygDocumentSource)
+     ) {
+       lastAppliedSourceRef.current = wysiwygDocumentSource;
+       return;
+diff --git a/src/components/notes-v2/notes-workbench.tsx b/src/components/notes-v2/notes-workbench.tsx
+index a3fcbe1..f65ba29 100644
+--- a/src/components/notes-v2/notes-workbench.tsx
++++ b/src/components/notes-v2/notes-workbench.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { createStore, useStore, type StoreApi } from "zustand";
+ import { useDesktopChromeActivity } from "@/components/desktop/use-desktop-chrome-activity";
+ 
+ import {
+@@ -12,6 +13,7 @@ import {
+   useRef,
+   useState,
+   type CSSProperties,
++  type ComponentProps,
+   type KeyboardEvent as ReactKeyboardEvent,
+ } from "react";
+ import { NotesImagePreview, isNotesImagePath } from "./notes-image-preview";
+@@ -213,6 +215,18 @@ function getRecentDocuments(documents: NoteDocument[], recentFiles: string[]) {
+     .filter((document): document is NoteDocument => document !== null);
+ }
+ 
++// Caret movement changes only the status footer. Keep each editor's selection
++// local to its own workbench, without invalidating the explorer or the terminal.
++function SelectionFooter({
++  selectionStore,
++  ...props
++}: ComponentProps<typeof NotesWorkbenchBottomRight> & {
++  selectionStore: StoreApi<NotesEditorSelectionState | null>;
++}) {
++  const selectionState = useStore(selectionStore);
++  return <NotesWorkbenchBottomRight {...props} selectionState={selectionState} />;
++}
++
+ export function NotesWorkbench({
+   activePath,
+   commandPaletteItems = [],
+@@ -327,8 +341,12 @@ export function NotesWorkbench({
+     startWidth: number;
+     startX: number;
+   } | null>(null);
+-  const [selectionState, setSelectionState] =
+-    useState<NotesEditorSelectionState | null>(null);
++  const [selectionStore] = useState(() =>
++    createStore<NotesEditorSelectionState | null>(() => null),
++  );
++  const setSelectionState = useCallback((selection: NotesEditorSelectionState | null) => {
++    selectionStore.setState(selection, true);
++  }, [selectionStore]);
+   const [viewPreferences, setViewPreferences] = useState<NotesViewPreferences>(
+     DEFAULT_NOTES_VIEW_PREFERENCES,
+   );
+@@ -1038,7 +1056,7 @@ export function NotesWorkbench({
+                   setOpenPopover={setOpenLeftPopover}
+                 />
+ 
+-                <NotesWorkbenchBottomRight
++                <SelectionFooter
+                   activeDocument={activeDocument}
+                   documentSaveState={activeDocumentSaveState}
+                   documents={documents}
+@@ -1077,7 +1095,7 @@ export function NotesWorkbench({
+                   recentDocuments={recentDocuments}
+                   searchQuery={searchQuery}
+                   searchResults={searchResults}
+-                  selectionState={selectionState}
++                  selectionStore={selectionStore}
+                   typography={typography}
+                   viewPreferences={viewPreferences}
+                   onViewPreferencesChange={handleViewPreferencesChange}
+diff --git a/tests/component/notes/notes-rich-editor-sync.test.tsx b/tests/component/notes/notes-rich-editor-sync.test.tsx
+index 8910b6a..65331c7 100644
+--- a/tests/component/notes/notes-rich-editor-sync.test.tsx
++++ b/tests/component/notes/notes-rich-editor-sync.test.tsx
+@@ -1,3 +1,4 @@
++import fc from "fast-check";
+ import { useLayoutEffect } from "react";
+ import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+@@ -38,6 +39,94 @@ function createDocument(rawSource: string): NoteDocument {
+ }
+ 
+ describe("NotesRichEditorPane sync", () => {
++  it("publishes the final IME candidate exactly once after any preedit pause, read or blur", () => {
++    vi.useFakeTimers();
++    try {
++      fc.assert(
++        fc.property(
++          fc.array(fc.constantFrom("ni", "hao", "jin", "tian", "zh", "z"), { minLength: 1, maxLength: 4 }),
++          fc.constantFrom("你好", "中国", "今天", "再见", "语言", "中文输入"),
++          fc.constantFrom("pause", "read", "blur"),
++          fc.boolean(),
++          fc.integer({ min: 0, max: 150 }),
++          (fragments, candidate, action, endBeforeReplacement, pause) => {
++            const source = "# Daily Review\n\nBody";
++            const doc = createDocument(source);
++            const onChange = vi.fn();
++            const bridge: { current: NotesEditorBridge | null } = { current: null };
++            const { unmount } = render(
++              <NotesEditorPane
++                document={doc}
++                documents={[doc]}
++                editorMode="wysiwyg"
++                onBridgeReady={(value) => { bridge.current = value; }}
++                onDocumentChange={onChange}
++              />,
++            );
++            try {
++              const view = bridge.current?.view as ProseMirrorEditorView;
++              const end = view.state.doc.content.size - 1;
++              const pinyin = fragments.join("");
++              act(() => {
++                bridge.current?.setSelection(end, end);
++                fireEvent.compositionStart(view.dom);
++                view.dispatch(view.state.tr.insertText(pinyin, end));
++                vi.advanceTimersByTime(pause);
++                if (action === "read") expect(bridge.current?.getSource()).toBe(source + pinyin);
++                if (action === "blur") fireEvent.blur(view.dom);
++                expect(onChange).not.toHaveBeenCalled();
++                if (endBeforeReplacement) fireEvent.compositionEnd(view.dom, { data: candidate });
++                view.dispatch(view.state.tr.insertText(candidate, end, end + pinyin.length));
++                if (!endBeforeReplacement) fireEvent.compositionEnd(view.dom, { data: candidate });
++                vi.runAllTimers();
++              });
++              expect(onChange.mock.calls).toEqual([[source + candidate]]);
++              expect(bridge.current?.getSource()).toBe(source + candidate);
++            } finally {
++              unmount();
++              vi.clearAllTimers();
++            }
++          },
++        ),
++        { seed: 20061213, numRuns: 36 },
++      );
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
++  it("retains only the current focus highlight and clears it on normal editing", () => {
++    const doc = createDocument("# Daily Review\n\nBody");
++    const bridge: { current: NotesEditorBridge | null } = { current: null };
++    const renderEditor = (focusMode: boolean) => (
++      <NotesEditorPane
++        document={doc}
++        documents={[doc]}
++        editorMode="wysiwyg"
++        onBridgeReady={(value) => { bridge.current = value; }}
++        onDocumentChange={vi.fn()}
++        viewPreferences={{ focusMode, fontSize: 18, readOnly: false, typewriterMode: false }}
++      />
++    );
++    const { container, rerender } = render(renderEditor(true));
++    const view = bridge.current?.view as ProseMirrorEditorView;
++    const highlight = ".notes-v2__rich-active-block";
++    expect(container.querySelector(highlight)).toHaveTextContent("Daily Review");
++    const end = view.state.doc.content.size - 1;
++    act(() => bridge.current?.setSelection(end, end));
++    expect(container.querySelectorAll(highlight)).toHaveLength(1);
++    expect(container.querySelector(highlight)).toHaveTextContent("Body");
++    rerender(renderEditor(false));
++    expect(container.querySelector(highlight)).toBeNull();
++    const queries = vi.spyOn(view.dom, "querySelectorAll");
++    try {
++      act(() => view.dispatch(view.state.tr.insertText("继续")));
++      expect(queries).not.toHaveBeenCalledWith(highlight);
++    } finally {
++      queries.mockRestore();
++    }
++  });
++
+   it("keeps input that arrives immediately after a source commit", async () => {
+     const onDocumentChange = vi.fn();
+     function Harness({ source, typeAfterCommit = false }: { source: string; typeAfterCommit?: boolean }) {
