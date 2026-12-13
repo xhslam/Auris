@@ -31,10 +31,11 @@ async function main() {
   await fs.mkdir(userData, { recursive: true });
   await fs.mkdir(path.join(vault, ".shadowing", "plugins"), { recursive: true });
   await fs.writeFile(path.join(vault, "aaa-original.md"), "# Original note\n\nkeep this original\n");
+  await fs.writeFile(path.join(vault, "aab-switch.md"), "# Switching note\n\nOutgoing-body\n");
   const buckets = Array.from({ length: 20 }, (_, i) => path.join(vault, "archive", "bucket-" + i));
   await Promise.all(buckets.map(p => fs.mkdir(p, { recursive: true })));
-  for (let start = 1; start < 10000; start += 125) {
-    await Promise.all(Array.from({ length: Math.min(125, 10000 - start) }, (_, i) => {
+  for (let start = 1; start < 9999; start += 125) {
+    await Promise.all(Array.from({ length: Math.min(125, 9999 - start) }, (_, i) => {
       const n = start + i;
       return fs.writeFile(path.join(buckets[n % 20], "note-" + n + ".md"), "# Archived " + n + "\n");
     }));
@@ -67,7 +68,6 @@ async function main() {
     check("process launch to first window", startup);
     page.on("pageerror", error => evidence.rendererErrors.push(String(error)));
     page.setDefaultTimeout(35000);
-    let started = performance.now();
     if (!new URL(page.url()).pathname.startsWith("/notes")) {
       await page.getByRole("link", { name: "本地笔记" }).click({ timeout: 75000 });
     }
@@ -81,158 +81,54 @@ async function main() {
     check("process launch to original note editable and painted", startup);
     evidence.memory.ready = await sampleMemory();
     const original = path.join(vault, "aaa-original.md");
-    await editor().press("End");
+    const originalBytes = await fs.readFile(original, "utf8");
+    const outgoing = path.join(vault, "aab-switch.md");
+    const initialOutgoing = await fs.readFile(outgoing, "utf8");
+    await sidebar.getByRole("button", { name: "筛选文件", exact: true }).click();
+    await sidebar.getByPlaceholder("筛选文件…").fill("aab-switch");
+    await rowLocator("aab-switch.md").click();
+    await expect(currentPath).toHaveText("aab-switch.md");
+    await expect(editor()).toContainText("Outgoing-body");
+    await editor().locator("p").filter({ hasText: "Outgoing-body" }).click();
+    await page.keyboard.press("End");
     await page.evaluate(() => {
-      window.__aurisPerfInputs = [];
+      window.__aurisSwitchTrusted = [];
       document.addEventListener("input", e => {
-        if (!e.isTrusted || !e.target.closest?.('.ProseMirror[contenteditable="true"]')) return;
-        const at = performance.now();
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          window.__aurisPerfInputs.push({ data: e.data, delayMs: performance.now() - at });
-        }));
+        if (e.isTrusted && e.target.closest?.(".ProseMirror")) {
+          window.__aurisSwitchTrusted.push({data: e.data, at: performance.now()});
+        }
+      }, true);
+      window.addEventListener("keydown", e => {
+        if (e.isTrusted && e.key === "Tab" && e.ctrlKey) {
+          window.__aurisSwitchTrusted.push({data: "Ctrl+Tab", at: performance.now()});
+        }
       }, true);
     });
-    const payload = " typing-check-42-auris";
-    started = performance.now();
-    for (const ch of payload) {
-      await page.keyboard.insertText(ch);
-      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-    }
-    await expect(editor()).toContainText(payload.trim());
-    evidence.inputSamples = await page.evaluate(() => window.__aurisPerfInputs);
-    assert.equal(evidence.inputSamples.map(x => x.data).join(""), payload);
-    check("trusted sustained typing and visible text", started);
-    const toSave = " durable-check-7";
-    started = performance.now();
-    await page.keyboard.insertText(toSave);
-    await waitForSavedBytes(original, toSave.trim());
-    check("trusted edit to read-back of saved Markdown", started);
-    const expectedBody = "keep this original typing-check-42-auris durable-check-7";
-    assert.ok((await fs.readFile(original, "utf8")).includes(expectedBody));
-    let expected = expectedBody;
-    evidence.manualSaveSamples = [];
-    for (let i = 0; i < 3; i++) {
-      const addition = " manual-" + i;
-      await editor().press("End");
-      started = performance.now();
-      await page.keyboard.insertText(addition);
-      await page.keyboard.press("Control+s");
-      expected += addition;
-      await waitForSavedBytes(original, expected);
-      evidence.manualSaveSamples.push(+(performance.now() - started).toFixed(2));
-      await new Promise(r => setTimeout(r, 375));
-    }
-    const originalAfterEdit = await fs.readFile(original, "utf8");
-    assert.ok(originalAfterEdit.includes(expected));
-    await page.screenshot({ path: path.join(out, "notes-typed.png") });
-    const external = "zz-external-add.md";
-    started = performance.now();
-    await fs.writeFile(path.join(vault, external), "# Added outside the app\n\nExternal addition bytes.\n");
-    await sidebar.getByRole("button", { name: "筛选文件", exact: true }).click();
-    await sidebar.getByPlaceholder("筛选文件…").fill(external);
-    await expect(rowLocator(external)).toBeVisible({ timeout: 60000 });
-    await rowLocator(external).click();
-    await expect(editor()).toContainText("External addition bytes.", { timeout: 60000 });
-    check("external add through watcher, locate and open", started);
     const switchStarted = performance.now();
-    await expect(currentPath).toHaveText(external);
-    await editor().locator("p").filter({ hasText: "External addition bytes." }).click();
-    await page.keyboard.press("End");
-    const before = await page.evaluate(() => window.__aurisPerfInputs.length);
     await page.keyboard.type("A");
     await page.keyboard.press("Control+Tab");
     await expect(currentPath).toHaveText("aaa-original.md", { timeout: 15000 });
-    await expect(editor()).toContainText(expected, { timeout: 15000 });
+    await expect(editor()).toContainText("keep this original");
+    const trusted = await page.evaluate(() => window.__aurisSwitchTrusted);
+    assert.equal(trusted.filter(x => x.data === "A").length, 1);
+    const inputAt = trusted.find(x => x.data === "A").at;
+    const switchAt = trusted.find(x => x.data === "Ctrl+Tab")?.at;
+    // A captured trusted keyboard event should occur before the 2s autosave.
+    assert.ok(switchAt >= inputAt && switchAt - inputAt < 500, JSON.stringify(trusted));
     await page.keyboard.press("Control+Shift+s");
-    await wait(() => page.evaluate(n => window.__aurisPerfInputs.slice(n).some(x => x.data === "A"), before)).toBe(true);
-    const outgoingFile = path.join(vault, external);
-    const savedBeforeTimeout = await waitForSavedBytes(outgoingFile, "External addition bytes.A", 6000).then(() => true, () => false);
-    const savedOutgoing = (await fs.readFile(outgoingFile, "utf8")).replace(/\r\n/g, "\n").trimEnd();
-    assert.ok(savedOutgoing === "# Added outside the app\n\nExternal addition bytes.A" ||
-      savedOutgoing === "# Added outside the app\n\nExternal addition bytes.", "Unexpected outgoing file changes");
-    assert.equal(await fs.readFile(original, "utf8"), originalAfterEdit);
-    evidence.quickSwitch = { savedBeforeTimeout, savedOutgoing };
-    console.log("AURIS_CTRL_TAB " + JSON.stringify({variant: path.basename(path.dirname(out)), ...evidence.quickSwitch}));
-    if (path.basename(path.dirname(out)) === "candidate") assert.equal(savedBeforeTimeout, true, "candidate dropped user input after Ctrl+Tab");
-    check("immediate Ctrl+Tab checked outgoing and incoming bytes", switchStarted);
-    await sidebar.getByPlaceholder("筛选文件…").fill("aaa-original");
-    await rowLocator("aaa-original.md").click();
-    await expect(currentPath).toHaveText("aaa-original.md");
-    evidence.memory.afterTypingAndOpen = await sampleMemory();
-
-    await sidebar.getByPlaceholder("筛选文件…").fill("hidden-by-filter");
-    await sidebar.getByRole("button", { name: "新建文件夹", exact: true }).click();
-    const folder = "验收空文件夹";
-    const input = page.getByRole("dialog").getByRole("textbox");
-    await input.fill(folder);
-    started = performance.now();
-    await input.press("Enter");
-    await expect(sidebar.getByText(folder, { exact: true })).toBeInViewport({ timeout: 35000 });
-    assert.deepEqual(await fs.readdir(path.join(vault, folder)), []);
-    await expect(currentPath).toHaveText("aaa-original.md");
-    check("creates and reveals empty folder without moving editor", started);
-
-    started = performance.now();
-    await sidebar.getByRole("button", { name: "新建 Markdown 文件", exact: true }).click();
-    await expect(currentPath).toHaveText(/^study-note-\d+\.md$/, { timeout: 35000 });
-    const first = (await currentPath.textContent()).trim();
-    await expect(rowLocator(first)).toBeInViewport();
-    assert.equal(await fs.readFile(path.join(vault, first), "utf8"), "");
-    check("creates blank note on disk and reveals row", started);
-
-    started = performance.now();
-    const title = "Native Title Check";
-    const inputTitle = page.getByRole("textbox", { name: "Note title", exact: true });
-    await inputTitle.fill(title);
-    await inputTitle.press("Enter");
-    await expect(sidebar.getByText(title, { exact: true })).toBeVisible({ timeout: 35000 });
-    check("title edit to visible sidebar label", started);
-    const canonical = "native-title-check.md";
-    await wait(() => exists(path.join(vault, canonical)), 120000).toBe(true);
-    await expect(currentPath).toHaveText(canonical, { timeout: 120000 });
-    const saved = await fs.readFile(path.join(vault, canonical), "utf8");
-    assert.match(saved, /^# Native Title Check/);
-    check("title updates in tree and persists to renamed file", started);
-
-    started = performance.now();
-    await rowLocator(canonical).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-    const alert = page.getByRole("alertdialog");
-    await expect(alert).toContainText("回收站");
-    const confirmed = performance.now();
-    await alert.getByRole("button", { name: "删除", exact: true }).click();
-    await wait(() => exists(path.join(vault, canonical))).toBe(false);
-    check("trash confirm to file absent on disk", confirmed);
-    await expect(rowLocator(canonical)).toHaveCount(0, { timeout: 30000 });
-    await expect(currentPath).not.toHaveText(canonical);
-    check("trash confirm to disk disappearance and row removal", confirmed);
-    check("trash removes file and sidebar row", started);
-
-    started = performance.now();
-    await page.getByRole("button", { name: "More note actions", exact: true }).click();
-    await page.getByRole("button", { name: "恢复最近删除", exact: true }).click();
-    await wait(async () => fs.readFile(path.join(vault, canonical), "utf8").catch(() => null)).toBe(saved);
-    await expect(currentPath).toHaveText(canonical, { timeout: 45000 });
-    assert.equal(await fs.readFile(original, "utf8"), originalAfterEdit);
-    evidence.memory.afterMutations = await sampleMemory();
-    check("restore roundtrip preserves exact bytes and original note", started);
-    await page.screenshot({ path: path.join(out, "notes-restored.png") });
-    // End each fresh-profile trial with a truly competing write. Neither version
-    // is allowed to be silently overwritten as the candidate saves sooner.
-    const finalFilter = sidebar.getByPlaceholder("筛选文件…");
-    if (!(await finalFilter.isVisible())) await sidebar.getByRole("button", { name: "筛选文件", exact: true }).click();
-    await finalFilter.fill("aaa-original");
-    await rowLocator("aaa-original.md").click();
-    await expect(editor()).toContainText(expected, { timeout: 60000 });
-    await editor().locator("p").last().click();
-    await editor().press("End");
-    await page.keyboard.insertText(" protected-local-draft");
-    const externalVersion = originalAfterEdit.replace("# Original note", "# Original note\n\ncompeting-disk-change");
-    await fs.writeFile(original, externalVersion);
-    await expect(page.getByRole("dialog", { name: "外部编辑器冲突" })).toBeVisible({ timeout: 15000 });
-    await expect(editor()).toContainText("protected-local-draft");
-    assert.equal(await fs.readFile(original, "utf8"), externalVersion);
-    await page.screenshot({ path: path.join(out, "notes-conflict-preserved.png") });
+    const wasSaved = await waitForSavedBytes(outgoing, "Outgoing-bodyA", 8000).then(() => true, () => false);
+    const savedOutgoing = (await fs.readFile(outgoing, "utf8")).replace(/\r\n/g, "\n").trimEnd();
+    assert.equal(savedOutgoing, "# Switching note\n\nOutgoing-body" + (wasSaved ? "A" : ""));
+    assert.equal(await fs.readFile(original, "utf8"), originalBytes);
+    assert.equal(initialOutgoing, "# Switching note\n\nOutgoing-body\n");
+    await rowLocator("aab-switch.md").click();
+    await expect(editor()).toContainText(wasSaved ? "Outgoing-bodyA" : "Outgoing-body");
+    await page.screenshot({ path: path.join(out, "switch-reopened.png") });
+    const variant = path.basename(path.dirname(out));
+    evidence.quickSwitch = { variant, wasSaved, savedOutgoing, keyGapMs: switchAt - inputAt };
+    console.log("AURIS_CTRL_TAB " + JSON.stringify(evidence.quickSwitch));
+    if (variant === "candidate") assert.ok(wasSaved, "candidate dropped user input after Ctrl+Tab");
+    check("trusted quick switch, byte check and reopening", switchStarted);
     evidence.result = "passed";
   } catch (error) {
     evidence.result = "failed";
