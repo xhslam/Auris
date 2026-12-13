@@ -40,7 +40,7 @@ jobs:
           git apply --cached --binary ../harness/perf-candidates/C.patch
           git apply --cached --binary ../harness/perf-candidates/C-addendum.patch
           if [ "$CANDIDATE" != "C" ]; then
-            git apply --cached --binary "../harness/perf-candidates/C.patch"
+            git apply --cached --binary "../harness/perf-candidates/$CANDIDATE.patch"
           fi
           git checkout-index -a -f
           git diff --cached --check
@@ -82,7 +82,7 @@ jobs:
           CANDIDATE: ${{ matrix.candidate }}
         run: |
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          git -c core.autocrlf=false apply --cached --binary "../harness/perf-candidates/$CANDIDATE.patch"
+          git -c core.autocrlf=false apply --cached --binary "../harness/perf-candidates/C.patch"
           git -c core.autocrlf=false apply --cached --binary "../harness/perf-candidates/C-addendum.patch"
           if [ "$CANDIDATE" != "C" ]; then
             git -c core.autocrlf=false apply --cached --binary "../harness/perf-candidates/$CANDIDATE.patch"
