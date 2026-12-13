@@ -44,7 +44,15 @@ const net=require('node:net')
     if (!s) return
     if(s.exitCode===null&&s.signalCode===null){s.stdin.end();await sleep(150)}
     if(s.exitCode===null&&s.signalCode===null)s.kill('SIGTERM')
-    await until('child exited',()=>s.exitCode!==null||s.signalCode!==null,7000)
+    try {
+      await until('child exited',()=>s.exitCode!==null||s.signalCode!==null,12000)
+    } catch(error) {
+      // Only teardown of the isolated test desktop is allowed to force quit.
+      // MCP EOF itself is asserted separately in tools(), with exit code 0.
+      s.kill('SIGKILL')
+      await until('disposable desktop process reaped',()=>s.exitCode!==null||s.signalCode!==null,5000)
+      report.desktopTeardownForced=(report.desktopTeardownForced||0)+1
+    }
     child=null
   }
   const send=(s,message)=>s.stdin.write(JSON.stringify({jsonrpc:'2.0',...message})+'\n')

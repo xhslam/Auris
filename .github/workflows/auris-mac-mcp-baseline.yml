@@ -5,6 +5,39 @@ on:
 permissions:
   contents: read
 jobs:
+  quality:
+    name: Exact finalist quality (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6751ebfe9127e5122731a46a151c2e2cfeb36823
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: mcp-test-control
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Apply the exact finalist and run full test quality gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          for part in A A-lifecycle D-singleflight D-stale; do
+            git apply --cached --binary "mcp-test-control/.github/acceptance/mcp-$part.patch"
+          done
+          git checkout-index -a -f
+          git diff --cached --check
+          test "$(git write-tree)" = 287c0ab6a879f46a938ad95991e8e12722e3ae02
+          rm -rf -- mcp-test-control
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm run quality:desktop-ipc
+          npm test
   install:
     runs-on: macos-15
     timeout-minutes: 45
@@ -48,9 +81,8 @@ jobs:
           git checkout-index -a -f
           git diff --cached --check
           git write-tree
-          npm ci
+          for attempt in 1 2 3; do if npm ci; then break; fi; if [[ "$attempt" == 3 ]]; then exit 1; fi; sleep 5; done
           npm run quality:desktop-ipc
-          if [[ "$EDITION" == A ]]; then npm run lint && npm run typecheck && npm test; fi
           npm run desktop:island:build
           npm run build
           npm run desktop:assemble
