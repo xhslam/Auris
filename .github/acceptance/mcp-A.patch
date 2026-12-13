@@ -1,0 +1,202 @@
+diff --git a/electron/auris-mcp-boot.cjs b/electron/auris-mcp-boot.cjs
+new file mode 100644
+index 0000000..84fccf8
+--- /dev/null
++++ b/electron/auris-mcp-boot.cjs
+@@ -0,0 +1,52 @@
++"use strict";
++
++const SERVER_SCRIPT_PATH = require("node:path").join(__dirname, "auris-notes-mcp-server.mjs");
++
++// The installed command is Auris itself. A client that drops ELECTRON_RUN_AS_NODE
++// must not open (or activate) the desktop, even if the Node fuse is disabled.
++function recoverMcpLaunch(runtime = process, spawn = require("node:child_process").spawn) {
++  if (runtime.argv[1] !== SERVER_SCRIPT_PATH) return false;
++
++  const fail = () => {
++    runtime.stderr.write("[Auris MCP] Cannot start the bundled stdio server.\n");
++    runtime.exit(1);
++  };
++  if (runtime.env.AURIS_MCP_REEXEC === "1" || runtime.env.ELECTRON_RUN_AS_NODE === "1") {
++    fail();
++    return true;
++  }
++
++  // Never run argv as a script or forward preloads to the less restricted Node runtime.
++  const args = [SERVER_SCRIPT_PATH];
++  if (runtime.argv.includes("--health-check")) args.push("--health-check");
++  const env = { ...runtime.env };
++  for (const key of Object.keys(env)) {
++    if (/^(NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE|AURIS_MCP_REEXEC)$/i.test(key)) delete env[key];
++  }
++  env.ELECTRON_RUN_AS_NODE = "1";
++  env.AURIS_MCP_REEXEC = "1";
++
++  try {
++    if (runtime.platform !== "win32" && typeof runtime.execve === "function") {
++      // Keep the client's PID, signals and all three stdio descriptors. No child to orphan.
++      runtime.execve(runtime.execPath, [runtime.execPath, ...args], env);
++    } else {
++      // Windows has no execve. Own the input pipe so a killed launcher also sends EOF.
++      const child = spawn(runtime.execPath, args, {
++        env, stdio: ["pipe", "inherit", "inherit"], windowsHide: true,
++      });
++      child.once("error", fail);
++      child.once("exit", code => runtime.exit(code ?? 1));
++      runtime.once("exit", () => {
++        if (child.exitCode === null && child.signalCode === null) child.kill();
++      });
++      child.stdin.on("error", fail);
++      runtime.stdin.pipe(child.stdin);
++    }
++  } catch {
++    fail();
++  }
++  return true;
++}
++
++module.exports = { SERVER_SCRIPT_PATH, recoverMcpLaunch };
+diff --git a/electron/main.cjs b/electron/main.cjs
+index c903db3..53c704e 100644
+--- a/electron/main.cjs
++++ b/electron/main.cjs
+@@ -1,3 +1,7 @@
++// Route a mislaunched stdio sidecar before desktop imports, the single-instance lock or UI.
++const { SERVER_SCRIPT_PATH, recoverMcpLaunch } = require("./auris-mcp-boot.cjs");
++if (recoverMcpLaunch()) return;
++
+ const { spawn } = require("node:child_process");
+ const crypto = require("node:crypto");
+ const fsSync = require("node:fs");
+@@ -2623,7 +2627,7 @@ function getMcpInstallerOptions() {
+   return {
+     credentialStore: getMcpClientCredentialStore(),
+     execPath: process.execPath,
+-    serverScriptPath: path.join(__dirname, "auris-notes-mcp-server.mjs"),
++    serverScriptPath: SERVER_SCRIPT_PATH,
+   };
+ }
+ 
+diff --git a/tests/unit/electron/auris-mcp-boot.property.test.ts b/tests/unit/electron/auris-mcp-boot.property.test.ts
+new file mode 100644
+index 0000000..2121120
+--- /dev/null
++++ b/tests/unit/electron/auris-mcp-boot.property.test.ts
+@@ -0,0 +1,117 @@
++import { spawnSync } from "node:child_process";
++import { EventEmitter } from "node:events";
++import { createRequire } from "node:module";
++import { basename, resolve } from "node:path";
++import { PassThrough } from "node:stream";
++import fc from "fast-check";
++import { describe, expect, it, vi } from "vitest";
++
++const entry = resolve("electron/auris-notes-mcp-server.mjs");
++const executable = "/Applications/Auris for Mac.app/Contents/MacOS/Auris";
++
++function fixture(args: string[], env: Record<string, string> = {}) {
++  return Object.assign(new EventEmitter(), {
++    argv: [executable, ...args], env, execPath: executable, platform: "darwin",
++    stdin: new PassThrough(), stderr: { write: vi.fn() }, exit: vi.fn(), execve: vi.fn(),
++  });
++}
++
++const { recoverMcpLaunch } = createRequire(import.meta.url)("../../../electron/auris-mcp-boot.cjs") as {
++  recoverMcpLaunch: (runtime: ReturnType<typeof fixture>, spawn: ReturnType<typeof vi.fn>) => boolean;
++};
++
++describe("Auris MCP desktop diversion", () => {
++  it("leaves Finder, Dock, Markdown, flags and lookalike script paths untouched", () => {
++    fc.assert(fc.property(fc.string(), fc.array(fc.string()), (name, suffix) => {
++      for (const args of [
++        [], ["--dev"], [name + ".md"], [name + ".markdown", entry],
++        [resolve("untrusted", name.replaceAll("/", "_"), basename(entry))],
++        [basename(entry)], [entry + ".bak"], ["--server=" + entry], ["", ...suffix],
++      ]) {
++        if (args[0] === entry) continue;
++        const runtime = fixture(args, { AURIS_MCP_CLIENT_ID: "codex", AURIS_MCP_REEXEC: "1" });
++        const spawn = vi.fn();
++        expect(recoverMcpLaunch(runtime, spawn)).toBe(false);
++        expect(runtime.execve).not.toHaveBeenCalled();
++        expect(spawn).not.toHaveBeenCalled();
++        expect(runtime.exit).not.toHaveBeenCalled();
++      }
++    }));
++  });
++
++  it("always execs the installed file in-place, never argv, and preserves credentials and discovery", () => {
++    fc.assert(fc.property(fc.array(fc.string()), fc.string(), fc.boolean(), (args, token, health) => {
++      const env = {
++        AURIS_MCP_CLIENT_ID: "codex", AURIS_MCP_CLIENT_TOKEN: token,
++        AURIS_NOTES_MCP_PORT_FILE: "/tmp/mock discovery.json",
++      };
++      const runtime = fixture([entry, "--require", "other.cjs", ...args, ...(health ? ["--health-check"] : [])],
++        { ...env, NODE_OPTIONS: "--require other.cjs", Node_Path: "/tmp/test" });
++      const spawn = vi.fn();
++      expect(recoverMcpLaunch(runtime, spawn)).toBe(true);
++      expect(runtime.execve.mock.calls).toEqual([[
++        executable, [executable, entry, ...(health || args.includes("--health-check") ? ["--health-check"] : [])],
++        { ...env, ELECTRON_RUN_AS_NODE: "1", AURIS_MCP_REEXEC: "1" },
++      ]]);
++      expect(spawn).not.toHaveBeenCalled();
++      expect(runtime.stderr.write).not.toHaveBeenCalled();
++    }));
++  });
++
++  it("fails closed if the Node fuse is unavailable or exec fails, without leaking arguments", () => {
++    fc.assert(fc.property(fc.string(), fc.constantFrom("AURIS_MCP_REEXEC", "ELECTRON_RUN_AS_NODE", ""),
++      (token, guard) => {
++        const runtime = fixture([entry, token], { [guard]: "1", AURIS_MCP_CLIENT_TOKEN: token });
++        runtime.execve.mockImplementation(() => { throw Error(token); });
++        const spawn = vi.fn();
++        expect(recoverMcpLaunch(runtime, spawn)).toBe(true);
++        expect(runtime.execve).toHaveBeenCalledTimes(guard ? 0 : 1);
++        expect(spawn).not.toHaveBeenCalled();
++        expect(runtime.stderr.write.mock.calls).toEqual([["[Auris MCP] Cannot start the bundled stdio server.\n"]]);
++        expect(runtime.exit.mock.calls).toEqual([[1]]);
++      }));
++  });
++
++  it("owns the Windows child's input and propagates exit, cancellation and startup failures", () => {
++    fc.assert(fc.property(fc.uint8Array(), fc.integer({ min: 0, max: 255 }),
++      fc.constantFrom("done", "signal", "cancel", "error"), (bytes, code, state) => {
++        const runtime = fixture([entry]);
++        runtime.platform = "win32";
++        const child = Object.assign(new EventEmitter(), {
++          stdin: new PassThrough(), kill: vi.fn(), exitCode: null as number | null, signalCode: null,
++        });
++        const spawn = vi.fn(() => child);
++        expect(recoverMcpLaunch(runtime, spawn)).toBe(true);
++        expect(runtime.execve).not.toHaveBeenCalled();
++        expect(spawn).toHaveBeenCalledWith(executable, [entry], {
++          env: { ELECTRON_RUN_AS_NODE: "1", AURIS_MCP_REEXEC: "1" },
++          stdio: ["pipe", "inherit", "inherit"], windowsHide: true,
++        });
++        runtime.stdin.end(Buffer.from(bytes));
++        expect(child.stdin.read() ?? Buffer.alloc(0)).toEqual(Buffer.from(bytes));
++        if (state === "cancel") {
++          runtime.emit("exit");
++          expect(child.kill).toHaveBeenCalledOnce();
++        } else if (state === "error") {
++          child.emit("error", Error("failed to spawn"));
++          expect(runtime.exit).toHaveBeenCalledWith(1);
++        } else {
++          child.exitCode = state === "done" ? code : null;
++          child.emit("exit", child.exitCode);
++          expect(runtime.exit).toHaveBeenCalledWith(child.exitCode ?? 1);
++        }
++      }));
++  });
++
++  it("dispatches through production main before any Electron desktop dependency or lock", () => {
++    const child = spawnSync(process.execPath, ["-e", 'require("./electron/main.cjs")', entry, "--health-check"], {
++      encoding: "utf8", env: { ...process.env, AURIS_MCP_REEXEC: undefined, ELECTRON_RUN_AS_NODE: undefined },
++      timeout: 10_000,
++    });
++    expect(child.status, child.stderr).toBe(0);
++    const health = JSON.parse(child.stdout);
++    expect(health.status).toBe("ok");
++    expect(health.tools).toHaveLength(9);
++    expect(health.tools).toContain("auris_session");
++  }, 12_000);
++});

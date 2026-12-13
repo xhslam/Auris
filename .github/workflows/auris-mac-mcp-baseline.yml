@@ -1,45 +1,71 @@
-name: Auris official macOS MCP window reproduction
+name: Auris macOS MCP installed candidate A pilot
 on:
   push:
-    branches: [verify/auris-mcp-window-macos]
+    branches: [verify/auris-mcp-window-pilot-a]
 permissions:
   contents: read
 jobs:
   install:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6751ebfe9127e5122731a46a151c2e2cfeb36823
+          path: source
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Verify and install the public Auris Apple Silicon DMG
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Build the pinned candidate without publishing
+        working-directory: source
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6751ebfe9127e5122731a46a151c2e2cfeb36823
+          git apply --cached --binary ../.github/acceptance/mcp-A.patch
+          git apply --cached --binary ../.github/acceptance/mcp-A-lifecycle.patch
+          git checkout-index -a -f
+          git diff --cached --check
+          git write-tree
+          npm ci
+          npm run desktop:island:build
+          npm run build
+          npm run desktop:assemble
+          npx --no-install electron-builder --mac dmg --arm64 --publish never --config.mac.identity=- --config.forceCodeSigning=false
+      - name: Install the candidate DMG and confirm the signature
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          dmg="$RUNNER_TEMP/Auris-1.0.58-arm64.dmg"
-          mount="$RUNNER_TEMP/auris-mcp-mount"
-          installed="$RUNNER_TEMP/Auris installed/Auris.app"
+          dmg="$PWD/source/release/Auris-1.0.58-arm64.dmg"
+          shasum -a 256 "$dmg"
+          mount="$RUNNER_TEMP/auris-mcp-candidate-mount"
+          installed="$RUNNER_TEMP/Auris candidate/Auris.app"
           mkdir -p "$mount" "$(dirname "$installed")"
-          curl -fsSL --retry 2 'https://github.com/xhslam/Auris/releases/download/v1.0.58/Auris-1.0.58-arm64.dmg' -o "$dmg"
-          printf '%s  %s\n' a31e03d2b93068c61577ea211544cd376877b016ba53b244ba1d4ed9591190f8 "$dmg" | shasum -a 256 -c -
           hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
           trap 'hdiutil detach "$mount" >/dev/null' EXIT
           ditto "$mount/Auris.app" "$installed"
           codesign --verify --deep --strict "$installed"
-          echo "AURIS_INSTALLED=$installed" >> "$GITHUB_ENV"
-      - name: Compare stdio invocation and ordinary window launch
+          echo "AURIS_CANDIDATE=$installed" >> "$GITHUB_ENV"
+      - name: Verify the genuine installed macOS start paths
         shell: bash
         run: |
           set -euo pipefail
           swiftc .github/acceptance/auris-mac-window-probe.swift -o "$RUNNER_TEMP/auris-mac-window-probe"
-          node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_INSTALLED" evidence baseline "$RUNNER_TEMP/auris-mac-window-probe"
+          node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_CANDIDATE" evidence/candidate candidate "$RUNNER_TEMP/auris-mac-window-probe"
+          cd source
+          node ../.github/acceptance/mcp-local-bridge-lifecycle.cjs "$AURIS_CANDIDATE/Contents/MacOS/Auris" "$AURIS_CANDIDATE/Contents/Resources/app.asar/electron/auris-notes-mcp-server.mjs" | tee ../evidence/local-bridge-stdio.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: auris-v1.0.58-mac-mcp-reproduction
+          name: auris-v1.0.58-mac-mcp-A-pilot
           path: evidence/
           retention-days: 14

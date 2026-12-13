@@ -1,0 +1,179 @@
+diff --git a/electron/auris-notes-mcp-server.mjs b/electron/auris-notes-mcp-server.mjs
+index 2321d6d..9d1f467 100644
+--- a/electron/auris-notes-mcp-server.mjs
++++ b/electron/auris-notes-mcp-server.mjs
+@@ -171,6 +171,7 @@ export class AurisNotesBridgeClient {
+     this.discoveryPath = discoveryPath;
+     this.timeoutMs = timeoutMs;
+     this.WebSocketImpl = WebSocketImpl;
++    this.disposed = false;
+     this.socket = null;
+     this.nextRequestId = 0;
+     this.pending = new Map();
+@@ -196,6 +197,10 @@ export class AurisNotesBridgeClient {
+       );
+     }
+ 
++    // stdin can close while discovery is being read. Never reconnect after EOF.
++    if (this.disposed) {
++      throw new AurisBridgeTransportError("CONNECTION_CLOSED", "Auris MCP client disconnected.");
++    }
+     const socket = new this.WebSocketImpl(`ws://127.0.0.1:${discovery.port}/notes-mcp`);
+     this.socket = socket;
+     socket.on("message", (payload) => this.handleMessage(payload));
+@@ -232,9 +237,17 @@ export class AurisNotesBridgeClient {
+     }
+   }
+ 
++  dispose() {
++    this.disposed = true;
++    this.close();
++  }
++
+   close() {
+     if (this.socket) {
+-      this.socket.close();
++      // A disconnected client cannot use the bridge again; don't wait for a
++      // WebSocket close handshake from a desktop that may also be quitting.
++      if (this.disposed && this.socket.terminate) this.socket.terminate();
++      else this.socket.close();
+       this.socket = null;
+     }
+     this.rejectPending("Auris Notes MCP bridge connection closed.");
+@@ -565,7 +578,13 @@ async function main() {
+     return;
+   }
+ 
+-  const server = createAurisNotesMcpServer();
++  const bridge = new AurisNotesBridgeClient();
++  const server = createAurisNotesMcpServer(bridge);
++  // StdioServerTransport handles data and errors but doesn't observe EOF.
++  const dispose = () => bridge.dispose();
++  process.stdin.once("end", dispose);
++  process.stdin.once("close", dispose);
++  process.stdin.once("error", dispose);
+   await server.connect(new StdioServerTransport());
+ }
+ 
+diff --git a/tests/unit/electron/auris-mcp-lifecycle.property.test.ts b/tests/unit/electron/auris-mcp-lifecycle.property.test.ts
+new file mode 100644
+index 0000000..e9e003d
+--- /dev/null
++++ b/tests/unit/electron/auris-mcp-lifecycle.property.test.ts
+@@ -0,0 +1,116 @@
++import { spawn } from "node:child_process";
++import { once } from "node:events";
++import { mkdtemp, rm, writeFile } from "node:fs/promises";
++import { createRequire } from "node:module";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { createInterface } from "node:readline";
++import { pathToFileURL } from "node:url";
++import fc from "fast-check";
++import { describe, expect, it, vi } from "vitest";
++
++const { WebSocketServer } = createRequire(import.meta.url)("ws") as typeof import("ws");
++const entry = resolve("electron/auris-notes-mcp-server.mjs");
++
++describe("MCP client disconnection", () => {
++  it("releases every pending request and cannot resurrect the bridge after disposal", async () => {
++    const { AurisNotesBridgeClient } = await import(pathToFileURL(entry).href);
++    const dir = await mkdtemp(join(tmpdir(), "auris-mcp-dispose-"));
++    const discoveryPath = join(dir, "mock-port");
++    await writeFile(discoveryPath, JSON.stringify({
++      version: 1, instance_id: "fixture", pid: process.pid, port: 1234, token: "fixture",
++    }));
++    try {
++      await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { maxLength: 24 }),
++        fc.integer({ min: 1, max: 5 }), async (replies, repeats) => {
++          const WebSocketImpl = vi.fn();
++          const bridge = new AurisNotesBridgeClient({ discoveryPath, WebSocketImpl });
++          const terminate = vi.fn();
++          bridge.socket = { readyState: 1, terminate, send: vi.fn() };
++          const outcome = Promise.allSettled(replies.map(() => bridge.send("notes.mcp.session", {})));
++          [...bridge.pending.keys()].forEach((id, i) => {
++            if (replies[i]) bridge.handleMessage(JSON.stringify({ id, result: true }));
++          });
++          for (let i = 0; i < repeats; i++) bridge.dispose();
++          expect(terminate).toHaveBeenCalledOnce();
++          expect(bridge.socket).toBeNull();
++          expect(bridge.pending.size).toBe(0);
++          expect((await outcome).map(result => result.status))
++            .toEqual(replies.map(reply => reply ? "fulfilled" : "rejected"));
++
++          // Closing during asynchronous discovery must also prevent a late socket.
++          const racing = new AurisNotesBridgeClient({ discoveryPath, WebSocketImpl });
++          const connecting = racing.connect();
++          racing.dispose();
++          await expect(connecting).rejects.toMatchObject({ code: "CONNECTION_CLOSED" });
++          expect(WebSocketImpl).not.toHaveBeenCalled();
++        }));
++    } finally {
++      await rm(dir, { recursive: true, force: true });
++    }
++  });
++
++  it.each([true, false])("exits on real stdin EOF after bridge auth (authorized: %s)", async authorized => {
++    const dir = await mkdtemp(join(tmpdir(), "auris-mcp-eof-"));
++    const discoveryPath = join(dir, "mock-port");
++    const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/notes-mcp" });
++    const methods: string[] = [];
++    server.on("connection", socket => {
++      socket.on("message", data => {
++        const { id, method, params } = JSON.parse(data.toString());
++        methods.push(method);
++        const valid = params.token === "fixture" && params.client_id === "codex" && params.client_token === "x".repeat(64);
++        const result = method === "auth" ? { ok: valid } : { vault: "synthetic-only" };
++        socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
++      });
++    });
++    try {
++      await once(server, "listening");
++      const address = server.address();
++      if (!address || typeof address === "string") throw Error("No fixture port");
++      await writeFile(discoveryPath, JSON.stringify({
++        version: 1, instance_id: "fixture", pid: process.pid, port: address.port, token: "fixture",
++      }));
++      const child = spawn(process.execPath, [entry], {
++        env: {
++          ...process.env, AURIS_NOTES_MCP_PORT_FILE: discoveryPath, AURIS_MCP_CLIENT_ID: "codex",
++          AURIS_MCP_CLIENT_TOKEN: authorized ? "x".repeat(64) : "",
++        },
++      });
++      const exited = once(child, "exit");
++      const deadline = setTimeout(() => child.kill(), 8_000);
++      try {
++        const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
++        const receive = async () => {
++          const line = await lines.next();
++          if (line.done) throw Error("Unexpected EOF from MCP server");
++          return JSON.parse(line.value);
++        };
++        child.stdin.write(JSON.stringify({
++          jsonrpc: "2.0", id: 1, method: "initialize", params: {
++            protocolVersion: "2025-06-18", clientInfo: { name: "fixture", version: "1" }, capabilities: {},
++          },
++        }) + "\n");
++        expect((await receive()).result.serverInfo.name).toBe("auris-notes");
++        child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
++        child.stdin.write(JSON.stringify({
++          jsonrpc: "2.0", id: 2, method: "tools/call",
++          params: { name: "auris_session", arguments: { action: "get_state" } },
++        }) + "\n");
++        const { result } = await receive();
++        expect(methods).toEqual(authorized ? ["auth", "notes.mcp.session"] : ["auth"]);
++        if (authorized) expect(result.structuredContent.result.vault).toBe("synthetic-only");
++        else expect(result.isError).toBe(true);
++        child.stdin.end();
++        expect(await exited).toEqual([0, null]);
++      } finally {
++        clearTimeout(deadline);
++        if (child.exitCode === null && child.signalCode === null) child.kill();
++      }
++    } finally {
++      for (const client of server.clients) client.terminate();
++      server.close();
++      await rm(dir, { recursive: true, force: true });
++    }
++  }, 10_000);
++});
