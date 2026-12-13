@@ -171,16 +171,23 @@ export class AurisNotesBridgeClient {
     this.discoveryPath = discoveryPath;
     this.timeoutMs = timeoutMs;
     this.WebSocketImpl = WebSocketImpl;
+    this.disposed = false;
     this.socket = null;
+    this.connecting = null;
     this.nextRequestId = 0;
     this.pending = new Map();
   }
 
   async request(method, params, options) {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      await this.connect();
+    // Parallel tool calls must share discovery and authentication. Otherwise a
+    // second socket can outlive stdio or send a request before auth completes.
+    if (!this.connecting && this.socket?.readyState !== WebSocket.OPEN) {
+      this.connecting = this.connect().catch((error) => {
+        this.close(true);
+        throw error;
+      }).finally(() => { this.connecting = null; });
     }
-
+    if (this.connecting) await this.connecting;
     return this.send(method, params, options);
   }
 
@@ -196,11 +203,20 @@ export class AurisNotesBridgeClient {
       );
     }
 
+    // stdin can close while discovery is being read. Never reconnect after EOF.
+    if (this.disposed) {
+      throw new AurisBridgeTransportError("CONNECTION_CLOSED", "Auris MCP client disconnected.");
+    }
     const socket = new this.WebSocketImpl(`ws://127.0.0.1:${discovery.port}/notes-mcp`);
     this.socket = socket;
-    socket.on("message", (payload) => this.handleMessage(payload));
-    socket.on("close", () => this.handleClose());
-    socket.on("error", () => this.handleClose());
+    socket.on("message", (payload) => {
+      if (this.socket === socket) this.handleMessage(payload);
+    });
+    const disconnect = () => {
+      if (this.socket === socket) this.handleClose();
+    };
+    socket.on("close", disconnect);
+    socket.on("error", disconnect);
 
     await new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
@@ -232,9 +248,17 @@ export class AurisNotesBridgeClient {
     }
   }
 
-  close() {
+  dispose() {
+    this.disposed = true;
+    this.close();
+  }
+
+  close(force = false) {
     if (this.socket) {
-      this.socket.close();
+      // A disconnected client cannot use the bridge again; don't wait for a
+      // WebSocket close handshake from a desktop that may also be quitting.
+      if ((this.disposed || force) && this.socket.terminate) this.socket.terminate();
+      else this.socket.close();
       this.socket = null;
     }
     this.rejectPending("Auris Notes MCP bridge connection closed.");
@@ -565,7 +589,13 @@ async function main() {
     return;
   }
 
-  const server = createAurisNotesMcpServer();
+  const bridge = new AurisNotesBridgeClient();
+  const server = createAurisNotesMcpServer(bridge);
+  // StdioServerTransport handles data and errors but doesn't observe EOF.
+  const dispose = () => bridge.dispose();
+  process.stdin.once("end", dispose);
+  process.stdin.once("close", dispose);
+  process.stdin.once("error", dispose);
   await server.connect(new StdioServerTransport());
 }
 

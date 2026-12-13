@@ -1,3 +1,7 @@
+// Route a mislaunched stdio sidecar before desktop imports, the single-instance lock or UI.
+const { SERVER_SCRIPT_PATH, recoverMcpLaunch } = require("./auris-mcp-boot.cjs");
+if (recoverMcpLaunch()) return;
+
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fsSync = require("node:fs");
@@ -2623,7 +2627,7 @@ function getMcpInstallerOptions() {
   return {
     credentialStore: getMcpClientCredentialStore(),
     execPath: process.execPath,
-    serverScriptPath: path.join(__dirname, "auris-notes-mcp-server.mjs"),
+    serverScriptPath: SERVER_SCRIPT_PATH,
   };
 }
 
