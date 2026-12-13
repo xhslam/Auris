@@ -1,17 +1,17 @@
-name: Auris macOS MCP installed five-candidate comparison
+name: Auris macOS MCP installed finalist upgrade and compatibility
 on:
   push:
-    branches: [verify/auris-mcp-window-five]
+    branches: [verify/auris-mcp-window-final]
 permissions:
   contents: read
 jobs:
   install:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        edition: [A, B, C, D, E]
+        edition: [A, B]
     name: Mac edition ${{ matrix.edition }}
     steps:
       - uses: actions/checkout@v7
@@ -41,6 +41,7 @@ jobs:
           if [[ "$EDITION" == A ]]; then
             git apply --cached --binary ../.github/acceptance/mcp-A-lifecycle.patch
             git apply --cached --binary ../.github/acceptance/mcp-D-singleflight.patch
+            git apply --cached --binary ../.github/acceptance/mcp-D-stale.patch
           elif [[ "$EDITION" == B ]]; then
             git apply --cached --binary ../.github/acceptance/mcp-B-eof.patch
           fi
@@ -49,6 +50,7 @@ jobs:
           git write-tree
           npm ci
           npm run quality:desktop-ipc
+          if [[ "$EDITION" == A ]]; then npm run lint && npm run typecheck && npm test; fi
           npm run desktop:island:build
           npm run build
           npm run desktop:assemble
@@ -89,9 +91,10 @@ jobs:
           set -euo pipefail
           swiftc .github/acceptance/auris-mac-window-probe.swift -o "$RUNNER_TEMP/auris-mac-window-probe"
           node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_INSTALLED" evidence/baseline baseline "$RUNNER_TEMP/auris-mac-window-probe"
+          if [[ "${{ matrix.edition }}" == A ]]; then export AURIS_ASSERT_STALE=1; fi
           node .github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_CANDIDATE" evidence/candidate candidate "$RUNNER_TEMP/auris-mac-window-probe"
           if [[ "${{ matrix.edition }}" == B ]]; then
-            env -u ELECTRON_RUN_AS_NODE "$AURIS_CANDIDATE/Contents/Resources/auris-notes-mcp" --health-check | tee evidence/managed-launcher.json
+            env -u ELECTRON_RUN_AS_NODE "$AURIS_CANDIDATE/Contents/Resources/auris-notes-mcp" "$AURIS_CANDIDATE/Contents/Resources/app.asar/electron/auris-notes-mcp-server.mjs" --health-check | tee evidence/managed-launcher.json
             jq -e '.status=="ok" and (.tools | length==9)' evidence/managed-launcher.json
           fi
           cd source
@@ -99,6 +102,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: auris-v1.0.58-mcp-${{ matrix.edition }}
+          name: auris-v1.0.58-final-mcp-${{ matrix.edition }}
           path: evidence/
           retention-days: 14

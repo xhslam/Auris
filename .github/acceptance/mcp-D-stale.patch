@@ -1,0 +1,66 @@
+diff --git a/electron/auris-mcp-boot.cjs b/electron/auris-mcp-boot.cjs
+index 84fccf8..9f85ae2 100644
+--- a/electron/auris-mcp-boot.cjs
++++ b/electron/auris-mcp-boot.cjs
+@@ -5,12 +5,23 @@ const SERVER_SCRIPT_PATH = require("node:path").join(__dirname, "auris-notes-mcp
+ // The installed command is Auris itself. A client that drops ELECTRON_RUN_AS_NODE
+ // must not open (or activate) the desktop, even if the Node fuse is disabled.
+ function recoverMcpLaunch(runtime = process, spawn = require("node:child_process").spawn) {
+-  if (runtime.argv[1] !== SERVER_SCRIPT_PATH) return false;
+-
+   const fail = () => {
+     runtime.stderr.write("[Auris MCP] Cannot start the bundled stdio server.\n");
+     runtime.exit(1);
+   };
++  const entry = runtime.argv[1] ?? "";
++  if (entry !== SERVER_SCRIPT_PATH) {
++    // An older bundle or a symlink alias can survive an update in client
++    // settings. Never resolve/execute it or activate the desktop on retry.
++    // Only the installer's first positional, absolute ASAR shape is reserved.
++    if (!/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(entry) ||
++        !/[\\/]resources[\\/]app\.asar[\\/]electron[\\/]auris-notes-mcp-server\.mjs$/i.test(entry)) {
++      return false;
++    }
++    fail();
++    return true;
++  }
++
+   if (runtime.env.AURIS_MCP_REEXEC === "1" || runtime.env.ELECTRON_RUN_AS_NODE === "1") {
+     fail();
+     return true;
+diff --git a/tests/unit/electron/auris-mcp-boot.property.test.ts b/tests/unit/electron/auris-mcp-boot.property.test.ts
+index 2121120..ea755c1 100644
+--- a/tests/unit/electron/auris-mcp-boot.property.test.ts
++++ b/tests/unit/electron/auris-mcp-boot.property.test.ts
+@@ -39,6 +39,31 @@ describe("Auris MCP desktop diversion", () => {
+     }));
+   });
+ 
++  it("fails closed only for a stale absolute first-position packaged entry", () => {
++    fc.assert(fc.property(fc.stringMatching(/^[a-zA-Z0-9 _-]{1,18}$/), fc.array(fc.string()), (name, extra) => {
++      for (const stale of [
++        "/Volumes/" + name + "/Auris.app/Contents/Resources/app.asar/electron/" + basename(entry),
++        "C:\\" + name + "\\resources\\app.asar\\electron\\" + basename(entry),
++      ]) {
++        const spawn = vi.fn();
++        const runtime = fixture([stale, ...extra]);
++        expect(recoverMcpLaunch(runtime, spawn)).toBe(true);
++        expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
++        expect(runtime.execve).not.toHaveBeenCalled();
++        expect(spawn).not.toHaveBeenCalled();
++        for (const args of [
++          ["--server=" + stale], [name + ".md", stale], [stale + ".md"],
++          [stale.replace("app.asar", "docs")], [stale.replace("electron", "other")],
++        ]) {
++          const ordinary = fixture(args);
++          expect(recoverMcpLaunch(ordinary, spawn)).toBe(false);
++          expect(ordinary.exit).not.toHaveBeenCalled();
++          expect(ordinary.execve).not.toHaveBeenCalled();
++        }
++      }
++    }), { seed: 675159, numRuns: 100 });
++  });
++
+   it("always execs the installed file in-place, never argv, and preserves credentials and discovery", () => {
+     fc.assert(fc.property(fc.array(fc.string()), fc.string(), fc.boolean(), (args, token, health) => {
+       const env = {

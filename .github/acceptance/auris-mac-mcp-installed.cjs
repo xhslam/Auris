@@ -104,6 +104,40 @@ const net=require('node:net')
     const n=await until('normal launch displayed an OS window',()=>count(s.pid),60000)
     report.cases.push({name:'ordinary-desktop-launch',onScreenWindows:n})
     await snapshot(debug,'normal-desktop.png').catch(e=>{report.screenshotError=String(e)})
+    if (kind==='candidate') {
+      // Use the same disposable desktop profile while its GUI is already open.
+      // A legacy background launch must have its own successful protocol, not
+      // route through second-instance or add a second desktop window.
+      const desktop=s
+      const priorWindows=count(desktop.pid)
+      const helper=await begin([entry])
+      try {
+        init(helper); await tools(helper,'legacy-env-missing-desktop-already-open')
+        assert.equal(desktop.exitCode,null)
+        assert.equal(count(desktop.pid),priorWindows)
+        report.cases.push({name:'existing-desktop-preserved',onScreenWindows:priorWindows})
+        await snapshot(debug,'desktop-after-mcp.png').catch(e=>{report.screenshotError=String(e)})
+      } finally {
+        if(helper.exitCode===null&&helper.signalCode===null)await stop(helper)
+        child=desktop
+      }
+      if(process.env.AURIS_ASSERT_STALE==='1'){
+        const stale=path.join(home,'Obsolete Auris.app','Contents','Resources','app.asar','electron','auris-notes-mcp-server.mjs')
+        const helper=await begin([stale])
+        try {
+          await until('stale MCP clean refusal',()=>helper.exitCode!==null,5000)
+          assert.equal(helper.exitCode,1)
+          assert.equal(helper.lines.length,0)
+          assert.equal(helper.nonJson,0)
+          assert.equal(desktop.exitCode,null)
+          assert.equal(count(desktop.pid),priorWindows)
+          report.cases.push({name:'stale-config-rejected-without-window',exit:helper.exitCode})
+        } finally {
+          if(helper.exitCode===null&&helper.signalCode===null)await stop(helper)
+          child=desktop
+        }
+      }
+    }
     await stop(s)
     report.result='passed'
   }catch(e){report.result='failed';report.error=String(e.stack??e);if(child?.stderrText)report.processStderr=child.stderrText;process.exitCode=1;}
