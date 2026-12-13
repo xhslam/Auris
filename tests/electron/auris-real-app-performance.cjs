@@ -181,7 +181,8 @@ async function main() {
     const confirmed = performance.now();
     await alert.getByRole("button", { name: "删除", exact: true }).click();
     await wait(() => exists(path.join(vault, canonical))).toBe(false);
-    await expect(rowLocator(canonical)).toHaveCount(0);
+    check("trash confirm to file absent on disk", confirmed);
+    await expect(rowLocator(canonical)).toHaveCount(0, { timeout: 30000 });
     await expect(currentPath).not.toHaveText(canonical);
     check("trash confirm to disk disappearance and row removal", confirmed);
     check("trash removes file and sidebar row", started);
@@ -197,8 +198,9 @@ async function main() {
     await page.screenshot({ path: path.join(out, "notes-restored.png") });
     // End each fresh-profile trial with a truly competing write. Neither version
     // is allowed to be silently overwritten as the candidate saves sooner.
-    await sidebar.getByRole("button", { name: "筛选文件", exact: true }).click();
-    await sidebar.getByPlaceholder("筛选文件…").fill("aaa-original");
+    const finalFilter = sidebar.getByPlaceholder("筛选文件…");
+    if (!(await finalFilter.isVisible())) await sidebar.getByRole("button", { name: "筛选文件", exact: true }).click();
+    await finalFilter.fill("aaa-original");
     await rowLocator("aaa-original.md").click();
     await expect(editor()).toContainText(expected, { timeout: 60000 });
     await editor().locator("p").last().click();

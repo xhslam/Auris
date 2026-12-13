@@ -76,15 +76,17 @@ jobs:
       - name: Interleave both installed apps on this one machine
         shell: pwsh
         run: |
+          $failed = $false
           foreach ($i in 1..3) {
             $order = if ($i % 2) { @('baseline','candidate') } else { @('candidate','baseline') }
             foreach ($kind in $order) {
               $exe = [Environment]::GetEnvironmentVariable("AURIS_${kind}_EXE")
               $nsis = [Environment]::GetEnvironmentVariable("AURIS_${kind}_NSIS")
               node ../harness/tests/electron/auris-real-app-performance.cjs $exe $nsis "../perf-evidence/$kind/trial-$i"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if ($LASTEXITCODE -ne 0) { $failed = $true }
             }
           }
+          if ($failed) { throw "At least one acceptance trial failed; review both versions in the artifact" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
