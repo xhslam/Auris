@@ -14,8 +14,9 @@ const sibling='SKILL.md'
 const primary='aaa-original.md'
 const renamed='original-note-shine.md'
 const brokenHead='---\r\nname: bureau\r\ndescription: Orientation for the bureau plugin — the records-office model, the roles: alpha\r\n---\r\n'
-const brokenOriginal=brokenHead+'\r\n# Bureau reference\r\n\r\nIndependent-broken-note-body\r\n'
+let brokenOriginal=brokenHead+'\r\n# Bureau reference\r\n\r\nIndependent-broken-note-body\r\n'
 const marker='STILL EDITABLE'
+if(variant==='baseline')brokenOriginal=brokenOriginal.replaceAll('\r\n','\n')
 async function main(){
   assert.equal(process.platform,'win32')
   const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'auris-yaml-fixture-'))
@@ -80,6 +81,7 @@ async function main(){
     await page.keyboard.type(' shine')
     await page.keyboard.press('Control+s')
     if(variant==='baseline'){
+      await expect.poll(async()=>((await read(originalPath))??'').includes('Original note shine'),{timeout:20000}).toBe(true)
       await expect(banner()).toContainText(errText,{timeout:35000})
       assert.match(await read(originalPath),/# Original note shine/)
       assert.equal(await read(renamedPath),null)
@@ -122,7 +124,7 @@ async function main(){
       record('bad YAML note body saved and reopened; frontmatter bytes untouched',startBroken)
     }
     report.result='passed'
-  }catch(e){report.error=String(e.stack||e);if(page)await savePng('failure').catch(()=>{});throw e}
+  }catch(e){report.error=String(e.stack||e);report.beforeFailure={original:await read(originalPath),renamed:await read(renamedPath),path:await activePath().textContent({timeout:1500}).catch(()=>null)};if(page)await savePng('failure').catch(()=>{});throw e}
   finally{
     await fs.writeFile(path.join(out,'result.json'),JSON.stringify(report,null,2))
     console.log('AURIS_YAML_INSTALLED '+JSON.stringify(report))
