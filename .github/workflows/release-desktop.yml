@@ -1,15 +1,20 @@
-name: Release Desktop App
+name: Auris v1.0.60 gated merge and release
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches:
+      - release-trigger/auris-v1.0.60
 
 concurrency:
   group: desktop-release
   cancel-in-progress: false
 
 env:
+  BASE_SHA: 5a1593de9a7ab3b808e897af70156fc1c84b1be9
+  ACCEPTANCE_SHA: c6c4ca9d4364f04687a3541aa77b7ad496cad86b
+  RELEASE_PR: '16'
+  VERIFIED_RELEASE_SHA: 175df62a58dfeea74dc4384e59dc9374479b0f69
+  VERIFIED_RELEASE_TREE: 6bca2a44e2fdbc58ee11bc8ac3e9cd81db82449a
   # Explicit mode: adding a broken certificate never silently downgrades a signed release.
   MAC_SIGNING_MODE: ${{ vars.MAC_SIGNING_MODE || 'adhoc' }}
 
@@ -20,23 +25,66 @@ jobs:
   validate-release:
     name: Validate release tag
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 68
     permissions:
       contents: write
+      actions: read
+      pull-requests: write
     outputs:
+      merged_sha: ${{ steps.promote.outputs.merged_sha }}
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
         with:
+          ref: 175df62a58dfeea74dc4384e59dc9374479b0f69
           fetch-depth: 0
+
+      - name: Wait for exact native YAML acceptance and pull request checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$GITHUB_REPOSITORY" = xhslam/Auris
+          test "$(git rev-parse HEAD)" = "$VERIFIED_RELEASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$VERIFIED_RELEASE_TREE"
+          test "$(git diff --name-only 6b8ad668093da06eb2fae7c69533e1a4e242506a HEAD | LC_ALL=C sort)" = "$(printf '%s\n' CHANGELOG.md package-lock.json package.json)"
+          lookup_run() {
+            gh api "$repo/actions/runs?head_sha=$1&event=$2&per_page=50" |
+              jq -c --arg name "$3" '[.workflow_runs[] | select(.name == $name)] | sort_by(.id) | last // {}'
+          }
+          passed() {
+            local run="$1"
+            if [[ "$(jq -r '.status // "waiting"' <<< "$run")" != completed ]]; then return 1; fi
+            if [[ "$(jq -r .conclusion <<< "$run")" != success ]]; then
+              echo "::error::Required check failed: $(jq -r '.name,.html_url,.conclusion' <<< "$run" | paste -sd ' ' -)" >&2
+              exit 2
+            fi
+          }
+          gh api "$repo/actions/runs/49239787273" |
+            jq -e --arg sha "$ACCEPTANCE_SHA" '.head_sha == $sha and .status == "completed"' >/dev/null
+          gh api "$repo/actions/runs/49239787273/jobs" |
+            jq -e '[.jobs[] | select(.name == "Quality C" or .name == "Windows C") | select(.conclusion == "success") | .name] | sort == ["Quality C", "Windows C"]' >/dev/null
+          for attempt in $(seq 1 108); do
+            types="$(lookup_run "$VERIFIED_RELEASE_SHA" pull_request Typecheck)"
+            notes="$(lookup_run "$VERIFIED_RELEASE_SHA" pull_request Notes)"
+            if passed "$types" && passed "$notes"; then
+              echo "Verified Windows-installed YAML finalist and exact Linux quality and both required pull request checks."
+              exit 0
+            fi
+            echo "Gate pending: $attempt/108"
+            sleep 25
+          done
+          echo "::error::Timed out waiting for exact required verification; no merge or publish."
+          exit 1
 
       - name: Validate version and release ordering
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: v1.0.60
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
@@ -70,6 +118,8 @@ jobs:
         run: npm run lint
       - name: Typecheck source and tests
         run: npm run typecheck
+      - name: Validate desktop IPC
+        run: npm run quality:desktop-ipc
       - name: Run complete test suite
         run: npm test
 
@@ -93,6 +143,39 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
 
+      - name: Merge only the accepted PR and tag verified main
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          r="repos/$GITHUB_REPOSITORY"
+          test "$GITHUB_REPOSITORY" = xhslam/Auris
+          test "$(git rev-parse HEAD)" = "$VERIFIED_RELEASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$VERIFIED_RELEASE_TREE"
+          pr_json="$(gh api "$r/pulls/$RELEASE_PR")"
+          jq -e --arg sha "$VERIFIED_RELEASE_SHA" '.head.sha == $sha and .base.ref == "main" and .head.repo.full_name == "xhslam/Auris" and (.draft | not)' <<< "$pr_json"
+          if [[ "$(jq -r .merged <<< "$pr_json")" == true ]]; then
+            merged="$(jq -er .merge_commit_sha <<< "$pr_json")"
+          else
+            test "$(gh api "$r/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+            result="$(gh api --method PUT "$r/pulls/$RELEASE_PR/merge" -f "sha=$VERIFIED_RELEASE_SHA" -f merge_method=squash)"
+            jq -e '.merged == true' <<< "$result"
+            merged="$(jq -er .sha <<< "$result")"
+          fi
+          test "$(gh api "$r/git/ref/heads/main" --jq .object.sha)" = "$merged"
+          test "$(gh api "$r/git/commits/$merged" --jq .tree.sha)" = "$VERIFIED_RELEASE_TREE"
+          tag_json="$(gh api "$r/git/matching-refs/tags/$TAG")"
+          tag_sha="$(jq -r --arg ref "refs/tags/$TAG" '.[]|select(.ref==$ref)|.object.sha' <<< "$tag_json")"
+          if [[ -z "$tag_sha" ]]; then
+            gh api --method POST "$r/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$merged" >/dev/null
+          else
+            test "$tag_sha" = "$merged"
+          fi
+          test "$(gh api "$r/git/ref/tags/$TAG" --jq .object.sha)" = "$merged"
+          printf 'merged_sha=%s\n' "$merged" >> "$GITHUB_OUTPUT"
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,7 +192,7 @@ jobs:
             fi
             printf '\n\n' >> release-notes.md
             cat release-mode.md >> release-notes.md
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-notes.md --generate-notes --draft
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Auris $TAG" --notes-file release-notes.md --generate-notes --verify-tag --draft
           fi
 
   build-and-upload:
@@ -135,6 +218,8 @@ jobs:
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-release.outputs.merged_sha }}
 
       - name: Set up Node
         uses: actions/setup-node@v5
@@ -186,47 +271,182 @@ jobs:
           test -f "$METADATA"
           node scripts/verify-release-artifacts.cjs release "$VERSION" "$(basename "$METADATA")"
 
-  publish-release:
-    name: Publish release
+  windows-release-installed-smoke:
+    name: Install and verify the actual draft Windows artifact
+    outputs:
+      sha: ${{ steps.installed.outputs.sha }}
     needs: [validate-release, build-and-upload]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: windows-latest
+    timeout-minutes: 18
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-release.outputs.merged_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: source/package-lock.json
       - run: npm ci
-      - name: Verify required updater metadata exists on draft release
+        working-directory: source
+      - name: Exercise the exact installer downloaded from the draft
+        id: installed
+        shell: pwsh
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "Auris-1.0.60-win-x64.exe" --dir "draft-win"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = (Resolve-Path "draft-win/Auris-1.0.60-win-x64.exe").Path
+          $dest = Join-Path $env:RUNNER_TEMP "auris-release-install"
+          $p = Start-Process -FilePath $installer -ArgumentList @("/S", "/D=$dest") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "NSIS exited $($p.ExitCode)" }
+          $exe = Join-Path $dest "Auris.exe"
+          if (!(Test-Path $exe)) { throw "Missing installed executable" }
+          Remove-Item Env:GH_TOKEN
+          node "../harness/tests/electron/auris-release-tab-switch.cjs" "$exe" "$installer" "../release-win-evidence/candidate/trial-1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:AURIS_MANY_NOTES = '1'
+          node "../harness/.github/acceptance/auris-windows-yaml.cjs" "$exe" "$installer" "../release-win-evidence/yaml-isolation" candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash "$installer" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auris-public-candidate-windows-proof
+          path: release-win-evidence/
+          retention-days: 7
+
+  mac-release-installed-smoke:
+    name: Install and verify the actual draft Mac artifact
+    outputs:
+      sha: ${{ steps.download.outputs.sha }}
+    needs: [validate-release, build-and-upload]
+    runs-on: macos-15
+    timeout-minutes: 18
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-release.outputs.merged_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - run: npm ci
+        working-directory: source
+      - name: Download and mount the exact private draft DMG
+        id: download
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate-release.outputs.tag }}
           VERSION: ${{ needs.validate-release.outputs.version }}
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
+          dmg="Auris-$VERSION-arm64.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$dmg" --dir "$RUNNER_TEMP"
+          mkdir -p evidence "$RUNNER_TEMP/auris-mount" "$RUNNER_TEMP/Auris installed"
+          shasum -a 256 "$RUNNER_TEMP/$dmg" | tee evidence/sha256.txt
+          printf 'sha=%s\n' "$(awk '{print $1}' evidence/sha256.txt)" >> "$GITHUB_OUTPUT"
+          hdiutil attach "$RUNNER_TEMP/$dmg" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/auris-mount"
+          trap 'hdiutil detach "$RUNNER_TEMP/auris-mount" >/dev/null' EXIT
+          installed="$RUNNER_TEMP/Auris installed/Auris.app"
+          ditto "$RUNNER_TEMP/auris-mount/Auris.app" "$installed"
+          codesign --verify --deep --strict "$installed"
+          echo "AURIS_INSTALLED=$installed" >> "$GITHUB_ENV"
+      - name: Exercise ordinary launch, background MCP, stale path and local bridge
+        env:
+          AURIS_ASSERT_STALE: '1'
+        run: |
+          set -euo pipefail
+          swiftc harness/.github/acceptance/auris-mac-window-probe.swift -o "$RUNNER_TEMP/auris-mac-window-probe"
+          node harness/.github/acceptance/auris-mac-mcp-installed.cjs "$AURIS_INSTALLED" evidence/candidate candidate "$RUNNER_TEMP/auris-mac-window-probe"
+          cd source
+          node ../harness/.github/acceptance/mcp-local-bridge-lifecycle.cjs "$AURIS_INSTALLED/Contents/MacOS/Auris" "$AURIS_INSTALLED/Contents/Resources/app.asar/electron/auris-notes-mcp-server.mjs" | tee ../evidence/local-bridge-stdio.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auris-v1.0.60-public-candidate-mac-proof
+          path: evidence/
+          retention-days: 14
+
+  publish-release:
+    name: Publish release
+    needs: [validate-release, build-and-upload, windows-release-installed-smoke, mac-release-installed-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-release.outputs.merged_sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify tested installer bytes and updater metadata on draft release
+        env:
+          MAC_SHA: ${{ needs.mac-release-installed-smoke.outputs.sha }}
+          WINDOWS_SHA: ${{ needs.windows-release-installed-smoke.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release-download
+          [[ "$MAC_SHA" =~ ^[0-9a-f]{64}$ && "$WINDOWS_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$MAC_SHA" "release-download/Auris-$VERSION-arm64.dmg" "$WINDOWS_SHA" "release-download/Auris-$VERSION-win-x64.exe" | sha256sum -c -
           node scripts/verify-release-artifacts.cjs release-download "$VERSION" latest-mac.yml latest.yml
           node scripts/extract-release-notes.cjs "$VERSION" > release-notes.md
           node -e 'const fs = require("node:fs"), yaml = require("yaml"), expected = fs.readFileSync("release-notes.md", "utf8").trim(); for (const name of ["latest-mac.yml", "latest.yml"]) { const data = yaml.parse(fs.readFileSync("release-download/" + name, "utf8")); if (data.releaseNotes?.trim() !== expected) throw new Error(name + " does not carry the tagged changelog"); }'
 
       - name: Publish verified draft release
         env:
+          MERGED_SHA: ${{ needs.validate-release.outputs.merged_sha }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate-release.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$MERGED_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$MERGED_SHA"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   cleanup-aborted-release:
     name: Clean up aborted draft release
-    needs: [validate-release, build-and-upload]
+    needs: [validate-release, build-and-upload, windows-release-installed-smoke, mac-release-installed-smoke, publish-release]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-release.outputs.merged_sha }}
       - name: Delete incomplete draft release
         env:
           GH_TOKEN: ${{ github.token }}
