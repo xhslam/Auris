@@ -1,0 +1,112 @@
+name: Auris Windows YAML five-way acceptance
+on:
+  push:
+    branches: [verify/auris-windows-yaml-candidates]
+permissions:
+  contents: read
+jobs:
+  quality:
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [A, B, C, D, E]
+    name: Quality ${{ matrix.edition }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5a1593de9a7ab3b808e897af70156fc1c84b1be9
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Apply pinned candidate and run full checks
+        shell: bash
+        working-directory: source
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          set -euo pipefail
+          cd ../harness/.github/acceptance
+          sha256sum -c "yaml-$EDITION.sha256"
+          cd ../../../source
+          git apply --cached "../harness/.github/acceptance/yaml-$EDITION.patch"
+          git checkout-index -a -f
+          git diff --cached --check
+          printf 'AURIS_CANDIDATE_TREE=%s\n' "$(git write-tree)"
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm run quality:desktop-ipc
+          npm test
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [A, B, C, D, E]
+    name: Windows ${{ matrix.edition }}
+    runs-on: windows-latest
+    timeout-minutes: 34
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5a1593de9a7ab3b808e897af70156fc1c84b1be9
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Build pinned candidate Windows installer (never publish)
+        shell: bash
+        working-directory: source
+        env:
+          EDITION: ${{ matrix.edition }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          cd ../harness/.github/acceptance
+          sha256sum -c "yaml-$EDITION.sha256"
+          cd ../../../source
+          git apply --cached "../harness/.github/acceptance/yaml-$EDITION.patch"
+          git checkout-index -a -f
+          git diff --cached --check
+          printf 'AURIS_CANDIDATE_TREE=%s\n' "$(git write-tree)"
+          npm ci
+          npm run build
+          npm run desktop:assemble:win
+          npx --no-install electron-builder --win nsis --x64 --config.npmRebuild=false --publish never
+      - name: Install and launch Windows; edit, save, rename and reopen actual Markdown files
+        shell: pwsh
+        working-directory: source
+        env:
+          AURIS_MANY_NOTES: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'release/Auris-1.0.59-win-x64.exe').Path
+          $dest = Join-Path $env:RUNNER_TEMP 'auris-yaml-candidate'
+          $p = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dest") -PassThru -Wait
+          $exe = Join-Path $dest 'Auris.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'NSIS did not install Auris' }
+          node ../harness/.github/acceptance/auris-windows-yaml.cjs $exe $installer ../evidence candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auris-windows-yaml-candidate-${{ matrix.edition }}
+          path: evidence/
+          retention-days: 14

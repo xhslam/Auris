@@ -1,2 +1,4 @@
 # Patched dependency bytes are SHA-256 pinned; CRLF patch context changes them.
 patches/*.patch text eol=lf whitespace=-blank-at-eol
+.github/acceptance/yaml-*.patch text eol=lf whitespace=-blank-at-eol
+.github/acceptance/yaml-*.sha256 text eol=lf

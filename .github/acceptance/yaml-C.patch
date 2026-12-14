@@ -1,0 +1,894 @@
+diff --git a/src/components/notes-v2/notes-page-client.tsx b/src/components/notes-v2/notes-page-client.tsx
+index 4d9b5d1..b374fc0 100644
+--- a/src/components/notes-v2/notes-page-client.tsx
++++ b/src/components/notes-v2/notes-page-client.tsx
+@@ -647,6 +647,10 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
+         updateInternalActiveTags(tags);
+         return;
+       }
++      if (activeExternalDocument.invalidFrontmatter) {
++        toast.error("笔记元数据格式有误，未修改标签。");
++        return;
++      }
+       handleExternalDocumentChange(
+         activeExternalFile.id,
+         setNoteTags(activeExternalFile.rawSource, tags),
+diff --git a/src/components/notes-v2/notes-rich-editor-pane.tsx b/src/components/notes-v2/notes-rich-editor-pane.tsx
+index 5dc7c7a..26658f7 100644
+--- a/src/components/notes-v2/notes-rich-editor-pane.tsx
++++ b/src/components/notes-v2/notes-rich-editor-pane.tsx
+@@ -29,6 +29,7 @@ import {
+   NEW_NOTE_BODY_PLACEHOLDER,
+   composeEditableNoteSource,
+   parseEditableNoteSource,
++  parseVisibleNoteBody,
+ } from "@/features/notes/documents/note-editing-source";
+ import {
+   createNotesRichEditorBridge,
+@@ -627,7 +628,7 @@ export function NotesRichEditorPane({
+     const nextWysiwygSource = serializeNotesRichMarkdown(view.state.doc);
+     lastAppliedSourceRef.current = nextWysiwygSource;
+ 
+-    const nextEditableDocument = parseEditableNoteSource(
++    const nextEditableDocument = parseVisibleNoteBody(
+       nextWysiwygSource,
+       currentEditableDocument.path,
+     );
+diff --git a/src/components/notes-v2/notes-workbench-bottom-right.tsx b/src/components/notes-v2/notes-workbench-bottom-right.tsx
+index a262b19..68cf52d 100644
+--- a/src/components/notes-v2/notes-workbench-bottom-right.tsx
++++ b/src/components/notes-v2/notes-workbench-bottom-right.tsx
+@@ -320,6 +320,12 @@ export function NotesWorkbenchBottomRight({
+             <dt>状态</dt>
+             <dd data-save-state={documentSaveState}>{saveStateLabel}</dd>
+           </div>
++          {activeDocument?.invalidFrontmatter ? (
++            <div className="notes-v2__overflow-stat-row">
++              <dt>元数据</dt>
++              <dd>格式有误，已保留原文。可继续编辑正文。</dd>
++            </div>
++          ) : null}
+           {selectionState ? (
+             <div className="notes-v2__overflow-stat-row">
+               <dt>{selectionLength > 0 ? "选中" : "光标"}</dt>
+diff --git a/src/features/learning-memory/learning-dependency-note-update.ts b/src/features/learning-memory/learning-dependency-note-update.ts
+index 576209f..65efe43 100644
+--- a/src/features/learning-memory/learning-dependency-note-update.ts
++++ b/src/features/learning-memory/learning-dependency-note-update.ts
+@@ -2,21 +2,21 @@ import {
+   composeEditableNoteSource,
+   parseEditableNoteSource,
+ } from "@/features/notes/documents/note-editing-source";
+-import { parseFrontmatterDocument } from "@/features/notes/documents/frontmatter";
++import { readNoteSource } from "@/features/notes/documents/frontmatter";
+ import type { NoteDocument } from "@/features/notes/documents/document-types";
+ import type { NotePage } from "@/features/notes/note-types";
+ import { resolveLearningDependencyReviewForPage } from "@/features/learning-memory/learning-dependency-sync";
+ import { rebaseLearningDependencySnapshot } from "@/features/learning-memory/learning-dependency-review";
+ 
+ function toNotePage(document: NoteDocument): NotePage {
+-  const parsed = parseFrontmatterDocument(document.rawSource);
++  const parsed = readNoteSource(document.rawSource);
+   return {
+     blocks: [],
+     fileName: document.fileName,
+     frontmatter: document.frontmatter,
+     icon: "N",
+     id: document.path,
+-    markdownBody: parsed.bodySource,
++    markdownBody: parsed.bodySource.trim(),
+     relativePath: document.path,
+     title: document.parsed.title ?? document.basename ?? document.path,
+     updatedAt: document.mtime ?? "",
+diff --git a/src/features/notes/documents/document-repository.ts b/src/features/notes/documents/document-repository.ts
+index c8b7eb3..dfd2584 100644
+--- a/src/features/notes/documents/document-repository.ts
++++ b/src/features/notes/documents/document-repository.ts
+@@ -1,5 +1,5 @@
+ import type { NoteDocument, ParsedNoteIndex } from "@/features/notes/documents/document-types";
+-import { parseFrontmatterDocument } from "@/features/notes/documents/frontmatter";
++import { readNoteSource } from "@/features/notes/documents/frontmatter";
+ import { buildMarkdownIndex } from "@/features/notes/documents/markdown-index";
+ import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
+ import { getVaultBasename, getVaultFileName } from "@/features/notes/vault/vault-path";
+@@ -156,14 +156,15 @@ export function createNoteDocument(input: {
+     };
+   }
+ 
+-  const frontmatterDocument = parseFrontmatterDocument(input.rawSource);
+-  const baseIndex = buildMarkdownIndex(frontmatterDocument.bodySource);
++  const frontmatterDocument = readNoteSource(input.rawSource);
++  const baseIndex = buildMarkdownIndex(frontmatterDocument.bodySource.trim());
+ 
+   return {
+     basename: getVaultBasename(input.path),
+     fileName: getVaultFileName(input.path),
+     formatId: format.id,
+     frontmatter: frontmatterDocument.frontmatter,
++    ...(frontmatterDocument.invalidFrontmatter && { invalidFrontmatter: true }),
+     mtime: input.mtime,
+     parsed: {
+       ...mergeParsedIndex(input.path, frontmatterDocument.frontmatter, baseIndex),
+diff --git a/src/features/notes/documents/document-types.ts b/src/features/notes/documents/document-types.ts
+index 34d9fc4..aab12c9 100644
+--- a/src/features/notes/documents/document-types.ts
++++ b/src/features/notes/documents/document-types.ts
+@@ -35,6 +35,7 @@ export type NoteDocument = {
+   fileName: string;
+   formatId?: NotesFormatId;
+   frontmatter: Record<string, unknown>;
++  invalidFrontmatter?: boolean;
+   mtime: string | null;
+   parsed: ParsedNoteIndex;
+   path: string;
+diff --git a/src/features/notes/documents/frontmatter.ts b/src/features/notes/documents/frontmatter.ts
+index e0b1937..3e20d1e 100644
+--- a/src/features/notes/documents/frontmatter.ts
++++ b/src/features/notes/documents/frontmatter.ts
+@@ -6,37 +6,63 @@ export type ParsedFrontmatterDocument = {
+   rawFrontmatter: string | null;
+ };
+ 
+-const FRONTMATTER_BOUNDARY = "---";
+-
+-export function parseFrontmatterDocument(source: string): ParsedFrontmatterDocument {
+-  if (!source.startsWith(`${FRONTMATTER_BOUNDARY}\n`)) {
+-    return {
+-      bodySource: source.trim(),
+-      frontmatter: {},
+-      rawFrontmatter: null,
+-    };
+-  }
++type NoteSource = ParsedFrontmatterDocument & {
++  prefix: string;
++  invalidFrontmatter: boolean;
++};
+ 
+-  const endOffset = source.indexOf(`\n${FRONTMATTER_BOUNDARY}\n`, FRONTMATTER_BOUNDARY.length + 1);
++// Like VMark's frontmatter atom, keep the original block outside the editable
++// body. The prefix includes both fences, the BOM and the exact newline bytes.
++export function splitFrontmatterBlock(source: string) {
++  const opening = /^\uFEFF?---\r?\n/u.exec(source);
++  if (!opening) return null;
++  const closing = /^---(?:\r?\n|$)/gmu;
++  closing.lastIndex = opening[0].length;
++  const end = closing.exec(source);
++  if (!end) return null;
++  return {
++    prefix: source.slice(0, closing.lastIndex),
++    rawFrontmatter: source.slice(opening[0].length, end.index).replace(/\r?\n$/u, ""),
++    bodySource: source.slice(closing.lastIndex),
++  };
++}
+ 
+-  if (endOffset === -1) {
+-    return {
+-      bodySource: source.trim(),
+-      frontmatter: {},
+-      rawFrontmatter: null,
+-    };
++export function joinFrontmatter(prefix: string, body: string) {
++  if (prefix && body && !prefix.endsWith("\n")) {
++    return prefix + (prefix.includes("\r\n") ? "\r\n" : "\n") + body;
+   }
++  return prefix + body;
++}
+ 
+-  const rawFrontmatter = source.slice(FRONTMATTER_BOUNDARY.length + 1, endOffset);
+-  const bodySource = source.slice(endOffset + FRONTMATTER_BOUNDARY.length + 2).trim();
+-  const parsed = YAML.parse(rawFrontmatter);
++// Only metadata decoding is recoverable. File reads, Markdown indexing and
++// disk writes remain outside this boundary. Never trust a partial YAML tree.
++export function readNoteSource(source: string, strict = false): NoteSource {
++  const block = splitFrontmatterBlock(source);
++  if (!block) {
++    return { bodySource: source, frontmatter: {}, rawFrontmatter: null, prefix: "", invalidFrontmatter: false };
++  }
++  try {
++    const doc = YAML.parseDocument(block.rawFrontmatter, { uniqueKeys: true });
++    if (doc.errors.length) throw doc.errors[0];
++    const parsed = doc.toJS({ maxAliasCount: 100 });
++    // Alias cycles are legal YAML but unsuitable for the JSON-backed index.
++    if (block.rawFrontmatter.includes("*")) JSON.stringify(parsed);
++    if (!doc.contents || YAML.isMap(doc.contents)) {
++      return { ...block, frontmatter: parsed ?? {}, invalidFrontmatter: false };
++    }
++  } catch (error) {
++    if (strict || !(
++      error instanceof YAML.YAMLError ||
++      error instanceof ReferenceError || // unresolved or excessive aliases
++      error instanceof RangeError ||
++      (error instanceof TypeError && /circular|cyclic/i.test(error.message))
++    )) throw error;
++  }
++  return { ...block, frontmatter: {}, invalidFrontmatter: true };
++}
+ 
+-  return {
+-    bodySource,
+-    frontmatter:
+-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+-        ? (parsed as Record<string, unknown>)
+-        : {},
+-    rawFrontmatter,
+-  };
++// Validation and explicit metadata operations must still reject broken YAML.
++export function parseFrontmatterDocument(source: string): ParsedFrontmatterDocument {
++  const { bodySource, rawFrontmatter, frontmatter } = readNoteSource(source, true);
++  return { bodySource: bodySource.trim(), rawFrontmatter, frontmatter };
+ }
+diff --git a/src/features/notes/documents/note-editing-source.ts b/src/features/notes/documents/note-editing-source.ts
+index b6ee1a6..f81a4a5 100644
+--- a/src/features/notes/documents/note-editing-source.ts
++++ b/src/features/notes/documents/note-editing-source.ts
+@@ -1,4 +1,5 @@
+ import YAML from "yaml";
++import { joinFrontmatter, readNoteSource } from "@/features/notes/documents/frontmatter";
+ import { getVaultBasename } from "@/features/notes/vault/vault-path";
+ 
+ const FRONTMATTER_BOUNDARY = "---";
+@@ -13,43 +14,17 @@ export type EditableNoteSource = {
+   bodySource: string;
+   frontmatter: Record<string, unknown>;
+   hasSpacerAfterTitleHeading: boolean;
++  retained?: {
++    prefix: string;
++    fields: Record<string, unknown>;
++    heading: string;
++    invalid: boolean;
++  };
+   path: string;
+   title: string;
+   titleStorage: EditableNoteTitleStorage;
+ };
+ 
+-function parseFrontmatterPreservingBody(rawSource: string) {
+-  if (!rawSource.startsWith(`${FRONTMATTER_BOUNDARY}\n`)) {
+-    return {
+-      bodySource: rawSource,
+-      frontmatter: {},
+-    };
+-  }
+-
+-  const endOffset = rawSource.indexOf(
+-    `\n${FRONTMATTER_BOUNDARY}\n`,
+-    FRONTMATTER_BOUNDARY.length + 1,
+-  );
+-
+-  if (endOffset === -1) {
+-    return {
+-      bodySource: rawSource,
+-      frontmatter: {},
+-    };
+-  }
+-
+-  const rawFrontmatter = rawSource.slice(FRONTMATTER_BOUNDARY.length + 1, endOffset);
+-  const parsed = YAML.parse(rawFrontmatter);
+-
+-  return {
+-    bodySource: rawSource.slice(endOffset + FRONTMATTER_BOUNDARY.length + 2),
+-    frontmatter:
+-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+-        ? (parsed as Record<string, unknown>)
+-        : {},
+-  };
+-}
+-
+ function extractLeadingTitleHeading(bodySource: string) {
+   const newlineIndex = bodySource.indexOf("\n");
+   const firstLine =
+@@ -63,9 +38,9 @@ function extractLeadingTitleHeading(bodySource: string) {
+   let remainder = newlineIndex === -1 ? "" : bodySource.slice(newlineIndex + 1);
+   let hasSpacerAfterTitleHeading = false;
+ 
+-  if (remainder.startsWith("\n")) {
++  if (/^\r?\n/.test(remainder)) {
+     hasSpacerAfterTitleHeading = true;
+-    remainder = remainder.slice(1);
++    remainder = remainder.replace(/^\r?\n/, "");
+   }
+ 
+   return {
+@@ -119,53 +94,38 @@ function buildBodyWithTitleHeading(
+   return `# ${title}${hasSpacerAfterTitleHeading ? "\n\n" : "\n"}${bodySource}`;
+ }
+ 
++// The visible editor buffer has already had its metadata removed. A second
++// pair of horizontal rules (or freshly pasted YAML) is part of the body.
++export function parseVisibleNoteBody(bodySource: string, path: string) {
++  const heading = extractLeadingTitleHeading(bodySource);
++  return {
++    bodySource: heading?.bodySource ?? bodySource,
++    title: heading?.title || getVaultBasename(path),
++  };
++}
++
+ export function parseEditableNoteSource(
+   rawSource: string,
+   path: string,
+ ): EditableNoteSource {
+-  const { bodySource, frontmatter } = parseFrontmatterPreservingBody(rawSource);
+-  const fallbackTitle = getVaultBasename(path);
+-  const frontmatterTitle =
+-    typeof frontmatter.title === "string" ? frontmatter.title.trim() : "";
+-  const headingTitle = extractLeadingTitleHeading(bodySource);
+-
+-  if (frontmatterTitle) {
+-    return {
+-      bodyLineStart:
+-        headingTitle?.title === frontmatterTitle ? headingTitle.bodyLineStart : 0,
+-      bodySource:
+-        headingTitle?.title === frontmatterTitle ? headingTitle.bodySource : bodySource,
+-      frontmatter,
+-      hasSpacerAfterTitleHeading:
+-        headingTitle?.title === frontmatterTitle
+-          ? headingTitle.hasSpacerAfterTitleHeading
+-          : false,
+-      path,
+-      title: frontmatterTitle,
+-      titleStorage: "frontmatter",
+-    };
+-  }
+-
+-  if (headingTitle) {
+-    return {
+-      bodyLineStart: headingTitle.bodyLineStart,
+-      bodySource: headingTitle.bodySource,
+-      frontmatter,
+-      hasSpacerAfterTitleHeading: headingTitle.hasSpacerAfterTitleHeading,
+-      path,
+-      title: headingTitle.title || fallbackTitle,
+-      titleStorage: "heading",
+-    };
+-  }
+-
++  const { bodySource, frontmatter, prefix, invalidFrontmatter } = readNoteSource(rawSource);
++  const yamlTitle = typeof frontmatter.title === "string" ? frontmatter.title.trim() : "";
++  const heading = extractLeadingTitleHeading(bodySource);
++  const detached = !yamlTitle || heading?.title === yamlTitle ? heading : null;
+   return {
+-    bodyLineStart: 0,
+-    bodySource,
++    bodyLineStart: detached?.bodyLineStart ?? 0,
++    bodySource: detached?.bodySource ?? bodySource,
+     frontmatter,
+-    hasSpacerAfterTitleHeading: true,
++    hasSpacerAfterTitleHeading: detached?.hasSpacerAfterTitleHeading ?? !yamlTitle,
+     path,
+-    title: fallbackTitle,
+-    titleStorage: "virtual",
++    retained: prefix ? {
++      prefix,
++      fields: frontmatter,
++      heading: detached ? bodySource.slice(0, bodySource.length - detached.bodySource.length) : "",
++      invalid: invalidFrontmatter,
++    } : undefined,
++    title: yamlTitle || heading?.title || getVaultBasename(path),
++    titleStorage: yamlTitle ? "frontmatter" : heading ? "heading" : "virtual",
+   };
+ }
+ 
+@@ -178,6 +138,21 @@ export function composeEditableNoteSource(
+ ) {
+   const nextTitle = nextState.title.trim() || getVaultBasename(source.path);
+ 
++  const retained = source.retained;
++  if (retained?.invalid && (retained.fields !== source.frontmatter || Object.keys(source.frontmatter).length)) {
++    throw new Error("笔记元数据格式有误，未修改元数据。");
++  }
++  if (retained && retained.fields === source.frontmatter) {
++    if (source.title === nextTitle) {
++      const body = joinFrontmatter(retained.heading, nextState.bodySource);
++      return joinFrontmatter(retained.prefix, body);
++    }
++    if (source.titleStorage !== "frontmatter") {
++      return joinFrontmatter(retained.prefix, buildBodyWithTitleHeading(
++        nextTitle, nextState.bodySource, source.hasSpacerAfterTitleHeading,
++      ));
++    }
++  }
+   if (source.titleStorage === "frontmatter") {
+     return composeRawNoteSource(
+       {
+diff --git a/src/features/notes/documents/note-tags.ts b/src/features/notes/documents/note-tags.ts
+index 5e5de09..9308f04 100644
+--- a/src/features/notes/documents/note-tags.ts
++++ b/src/features/notes/documents/note-tags.ts
+@@ -1,4 +1,5 @@
+ import YAML from "yaml";
++import { readNoteSource } from "@/features/notes/documents/frontmatter";
+ 
+ const BOUNDARY = "---";
+ 
+@@ -16,31 +17,18 @@ export function setNoteTags(rawSource: string, tags: string[]): string {
+     new Set(tags.map((tag) => tag.trim().replace(/^#+/, "").trim()).filter(Boolean)),
+   );
+ 
+-  const hasFrontmatter = rawSource.startsWith(`${BOUNDARY}\n`);
+-
+-  if (!hasFrontmatter) {
+-    if (normalized.length === 0) {
+-      return rawSource;
+-    }
+-    const block = YAML.stringify({ tags: normalized }).replace(/\n+$/, "");
+-    return `${BOUNDARY}\n${block}\n${BOUNDARY}\n\n${rawSource.replace(/^\n+/, "")}`;
++  const { rawFrontmatter, bodySource: body, invalidFrontmatter } = readNoteSource(rawSource);
++  if (invalidFrontmatter) throw new Error("笔记元数据格式有误，未修改标签。");
++  const bom = rawSource.startsWith("\uFEFF") ? "\uFEFF" : "";
++  const newline = rawSource.includes("\r\n") ? "\r\n" : "\n";
++  if (rawFrontmatter === null) {
++    if (!normalized.length) return rawSource;
++    const block = YAML.stringify({ tags: normalized }).trimEnd().replaceAll("\n", newline);
++    const content = rawSource.slice(bom.length).replace(/^(?:\r?\n)+/, "");
++    return bom + [BOUNDARY, block, BOUNDARY, "", content].join(newline);
+   }
+ 
+-  const endOffset = rawSource.indexOf(`\n${BOUNDARY}\n`, BOUNDARY.length + 1);
+-
+-  if (endOffset === -1) {
+-    // Malformed (no closing boundary) — treat the whole thing as body.
+-    if (normalized.length === 0) {
+-      return rawSource;
+-    }
+-    const block = YAML.stringify({ tags: normalized }).replace(/\n+$/, "");
+-    return `${BOUNDARY}\n${block}\n${BOUNDARY}\n\n${rawSource.replace(/^\n+/, "")}`;
+-  }
+-
+-  const rawFrontmatter = rawSource.slice(BOUNDARY.length + 1, endOffset);
+-  const body = rawSource.slice(endOffset + BOUNDARY.length + 2);
+-
+-  const lines = rawFrontmatter.split("\n");
++  const lines = rawFrontmatter.split(/\r?\n/);
+   const kept: string[] = [];
+ 
+   for (let index = 0; index < lines.length; index += 1) {
+@@ -63,8 +51,8 @@ export function setNoteTags(rawSource: string, tags: string[]): string {
+ 
+   if (!nextFrontmatter) {
+     // Nothing left in the frontmatter — drop the block entirely.
+-    return body.replace(/^\n+/, "");
++    return bom + body.replace(/^(?:\r?\n)+/, "");
+   }
+ 
+-  return `${BOUNDARY}\n${nextFrontmatter}\n${BOUNDARY}\n${body}`;
++  return bom + [BOUNDARY, nextFrontmatter.replaceAll("\n", newline), BOUNDARY, body].join(newline);
+ }
+diff --git a/src/features/notes/documents/rename-links.ts b/src/features/notes/documents/rename-links.ts
+index 6223b72..5184fd4 100644
+--- a/src/features/notes/documents/rename-links.ts
++++ b/src/features/notes/documents/rename-links.ts
+@@ -1,3 +1,4 @@
++import { splitFrontmatterBlock } from "@/features/notes/documents/frontmatter";
+ import { ensureMarkdownPath, getVaultBasename, normalizeVaultPath } from "@/features/notes/vault/vault-path";
+ 
+ type RenameWikiLinksInput = {
+@@ -27,10 +28,12 @@ function buildReplacementTarget(path: string, originalTarget: string) {
+   return normalizedPath.replace(/\.md$/i, "");
+ }
+ 
+-export function renameWikiLinks(source: string, input: RenameWikiLinksInput) {
++export function renameWikiLinks(source: string, input: RenameWikiLinksInput, protectFrontmatter = false) {
++  // A damaged header is opaque, even when it contains matching wiki syntax.
++  const block = protectFrontmatter ? splitFrontmatterBlock(source) : null;
+   const targetVariants = buildTargetVariants(input.fromPath);
+ 
+-  return source.replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, content: string) => {
++  return (block?.prefix ?? "") + (block?.bodySource ?? source).replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, content: string) => {
+     const [rawTarget, rawAlias] = content.split("|");
+     const [targetPath, heading] = rawTarget.split("#");
+     const normalizedTarget = normalizeVaultPath(targetPath);
+diff --git a/src/features/notes/documents/rename-note-plan.ts b/src/features/notes/documents/rename-note-plan.ts
+index 25921f2..d889db3 100644
+--- a/src/features/notes/documents/rename-note-plan.ts
++++ b/src/features/notes/documents/rename-note-plan.ts
+@@ -78,11 +78,12 @@ export function buildRenameNotePlan(
+             // Automatic filename sync follows the editor, never the reverse.
+             input.preserveTitle ? document.rawSource : rewriteDocumentTitle(document, input.nextTitle),
+             renameInput,
++            document.invalidFrontmatter,
+           ),
+         };
+       }
+ 
+-      const nextSource = renameWikiLinks(document.rawSource, renameInput);
++      const nextSource = renameWikiLinks(document.rawSource, renameInput, document.invalidFrontmatter);
+ 
+       if (nextSource === document.rawSource) {
+         return null;
+diff --git a/src/features/notes/markdown-codec.ts b/src/features/notes/markdown-codec.ts
+index e08b79d..90e89a8 100644
+--- a/src/features/notes/markdown-codec.ts
++++ b/src/features/notes/markdown-codec.ts
+@@ -7,13 +7,7 @@ import {
+ } from "@/features/notes/note-model";
+ import type { NoteBlock, NotePage } from "@/features/notes/note-types";
+ import YAML from "yaml";
+-
+-type ParsedFrontmatter = {
+-  icon?: string;
+-  id?: string;
+-  title?: string;
+-  updatedAt?: string;
+-} & Record<string, unknown>;
++import { joinFrontmatter, readNoteSource } from "@/features/notes/documents/frontmatter";
+ 
+ type ParseMarkdownNoteInput = {
+   fileName: string;
+@@ -22,34 +16,6 @@ type ParseMarkdownNoteInput = {
+   updatedAt?: string;
+ };
+ 
+-function parseFrontmatter(source: string) {
+-  if (!source.startsWith("---\n")) {
+-    return {
+-      body: source.trim(),
+-      frontmatter: {} as ParsedFrontmatter,
+-    };
+-  }
+-
+-  const endIndex = source.indexOf("\n---\n", 4);
+-
+-  if (endIndex === -1) {
+-    return {
+-      body: source.trim(),
+-      frontmatter: {} as ParsedFrontmatter,
+-    };
+-  }
+-
+-  const rawFrontmatter = source.slice(4, endIndex);
+-  const body = source.slice(endIndex + 5).trim();
+-  const parsed = YAML.parse(rawFrontmatter);
+-  const frontmatter: ParsedFrontmatter =
+-    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+-      ? (parsed as ParsedFrontmatter)
+-      : {};
+-
+-  return { body, frontmatter };
+-}
+-
+ function renderFrontmatterScalar(value: unknown, options?: { quoteStrings?: boolean }) {
+   if (typeof value === "string") {
+     if (options?.quoteStrings === false) {
+@@ -191,6 +157,12 @@ function stripH1FromBody(body: string, title?: string) {
+ }
+ 
+ export function serializeMarkdownNote(page: NotePage) {
++  if (page.opaqueFrontmatter) {
++    if (page.title !== page.opaqueFrontmatter.title || Object.keys(page.frontmatter ?? {}).length) {
++      throw new Error("笔记元数据格式有误，未修改元数据。");
++    }
++    return joinFrontmatter(page.opaqueFrontmatter.prefix, page.markdownBody);
++  }
+   const coreKeys = new Set(["icon", "id", "title", "updatedAt"]);
+   const additionalFrontmatter = Object.entries(page.frontmatter ?? {})
+     .filter(([key]) => !coreKeys.has(key))
+@@ -224,24 +196,28 @@ export function parseMarkdownNote({
+     return null;
+   }
+ 
+-  const { body, frontmatter } = parseFrontmatter(trimmed);
++  const { bodySource, frontmatter, invalidFrontmatter, prefix } = readNoteSource(markdown);
++  const body = bodySource.trim();
++  const text = (key: string) => typeof frontmatter[key] === "string" ? frontmatter[key] : undefined;
+   const fallbackTitle = extractTitleFromBody(body);
+-  const resolvedTitle = frontmatter.title ?? fallbackTitle ?? fileName.replace(/\.md$/i, "");
+-  const markdownBody = stripH1FromBody(body, resolvedTitle);
++  const resolvedTitle = text("title") ?? fallbackTitle ?? fileName.replace(/\.md$/i, "");
++  const markdownBody = invalidFrontmatter ? bodySource : stripH1FromBody(body, resolvedTitle);
+ 
+-  return createNotePage({
++  const page = createNotePage({
+     blocks: createCompatBlocks(markdownBody),
+     fileName,
+     frontmatter,
+-    icon: frontmatter.icon ?? getDefaultNoteIcon(),
+-    id: frontmatter.id ?? createStableNoteIdFromFileName(fileName),
++    icon: text("icon") ?? getDefaultNoteIcon(),
++    id: text("id") ?? createStableNoteIdFromFileName(fileName),
+     markdownBody,
+     relativePath: relativePath ?? fileName,
+     title: resolvedTitle,
+     // 文件系统修改时间代表 Vault 中真实的最近变更；无法取得时才回退到
+     // Auris frontmatter，避免普通 Markdown 在每次扫描时都被标记成“刚更新”。
+-    updatedAt: updatedAt ?? frontmatter.updatedAt,
++    updatedAt: updatedAt ?? text("updatedAt"),
+   });
++  if (invalidFrontmatter) page.opaqueFrontmatter = { prefix, title: page.title };
++  return page;
+ }
+ 
+ export function createMarkdownFileName(title: string, id: string) {
+diff --git a/src/features/notes/note-types.ts b/src/features/notes/note-types.ts
+index 41e7c9d..cfa03df 100644
+--- a/src/features/notes/note-types.ts
++++ b/src/features/notes/note-types.ts
+@@ -17,6 +17,7 @@ export type NotePage = {
+   blocks: NoteBlock[];
+   fileName: string;
+   frontmatter?: Record<string, unknown>;
++  opaqueFrontmatter?: { prefix: string; title: string };
+   icon: string;
+   id: string;
+   markdownBody: string;
+diff --git a/src/features/notes/workbench/notes-filename-title.ts b/src/features/notes/workbench/notes-filename-title.ts
+index dc1cc5e..ff7c88f 100644
+--- a/src/features/notes/workbench/notes-filename-title.ts
++++ b/src/features/notes/workbench/notes-filename-title.ts
+@@ -3,11 +3,12 @@ import {
+   parseEditableNoteSource,
+ } from "@/features/notes/documents/note-editing-source";
+ 
+-function explicitTitle(path: string, rawSource: string): string | null {
++function explicitTitle(path: string, rawSource: string): string | null | undefined {
+   // A BOM or a change of line endings is not a title edit. Use the editor's
+   // own title rules: YAML title or leading H1, never a body section heading.
+   const source = rawSource.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+   const note = parseEditableNoteSource(source, path);
++  if (note.retained?.invalid) return undefined;
+   return note.titleStorage === "virtual" ? null : note.title;
+ }
+ 
+@@ -18,14 +19,12 @@ export function getEditedFilenameTitle(
+   settled: string,
+ ): string | null {
+   if (before === edited) return null;
+-  try {
+-    const title = explicitTitle(path, edited);
+-    if (!title || title === NEW_NOTE_BODY_PLACEHOLDER || title === explicitTitle(path, before)) return null;
+-    // A newer external version or conflict resolution can supersede this edit.
+-    if (settled !== edited && title !== explicitTitle(path, settled)) return null;
+-    return title;
+-  } catch {
+-    // Invalid intermediate YAML must never cause a filesystem rename.
+-    return null;
+-  }
++  const title = explicitTitle(path, edited);
++  if (!title || title === NEW_NOTE_BODY_PLACEHOLDER) return null;
++  // Invalid intermediate YAML must never cause a filesystem rename.
++  const previous = explicitTitle(path, before);
++  if (previous === undefined || previous === title) return null;
++  // A newer external version or conflict resolution can supersede this edit.
++  if (settled !== edited && title !== explicitTitle(path, settled)) return null;
++  return title;
+ }
+diff --git a/src/features/notes/workbench/notes-mcp-request-handler.ts b/src/features/notes/workbench/notes-mcp-request-handler.ts
+index 354a8fa..253bc37 100644
+--- a/src/features/notes/workbench/notes-mcp-request-handler.ts
++++ b/src/features/notes/workbench/notes-mcp-request-handler.ts
+@@ -1,6 +1,7 @@
+ import {
+   composeEditableNoteSource,
+   parseEditableNoteSource,
++  parseVisibleNoteBody,
+ } from "@/features/notes/documents/note-editing-source";
+ import type { NoteDocument } from "@/features/notes/documents/document-types";
+ import type {
+@@ -116,7 +117,7 @@ function getLiveDocumentSource(
+   const editorSource = bridge.getSource();
+ 
+   if (editorMode === "wysiwyg") {
+-    const wysiwygDocument = parseEditableNoteSource(
++    const wysiwygDocument = parseVisibleNoteBody(
+       editorSource,
+       document.path,
+     );
+diff --git a/src/features/notes/workbench/notes-save-to-vault.ts b/src/features/notes/workbench/notes-save-to-vault.ts
+index eb9b5e8..8aef7b3 100644
+--- a/src/features/notes/workbench/notes-save-to-vault.ts
++++ b/src/features/notes/workbench/notes-save-to-vault.ts
+@@ -1,3 +1,4 @@
++import { splitFrontmatterBlock } from "@/features/notes/documents/frontmatter";
+ import { normalizeCjkSpacing } from "@/features/notes/editor/cjk-format-rules";
+ import { repairSplitSurrogateEntities } from "@/features/notes/markdown/surrogate-repair";
+ import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
+@@ -40,8 +41,10 @@ export async function saveNoteToVault(
+   const markdownSource = input.rawSource.startsWith("\uFEFF")
+     ? input.rawSource.slice(1)
+     : input.rawSource;
++  const header = isMarkdown ? splitFrontmatterBlock(markdownSource) : null;
+   const normalizedSource = isMarkdown
+-    ? `${hasBom ? "\uFEFF" : ""}${repairSplitSurrogateEntities(normalizeCjkSpacing(markdownSource))}`
++    ? (hasBom ? "\uFEFF" : "") + (header?.prefix ?? "") +
++      repairSplitSurrogateEntities(normalizeCjkSpacing(header?.bodySource ?? markdownSource))
+     : input.rawSource;
+   const saveToken = registerPendingNoteSave(input.path, normalizedSource);
+ 
+diff --git a/src/features/notes/workbench/notes-workbench.facade.ts b/src/features/notes/workbench/notes-workbench.facade.ts
+index d1f8441..5089085 100644
+--- a/src/features/notes/workbench/notes-workbench.facade.ts
++++ b/src/features/notes/workbench/notes-workbench.facade.ts
+@@ -565,13 +565,17 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
+       ) {
+         return;
+       }
++      if (activeDocument.invalidFrontmatter) {
++        setErrorMessage("笔记元数据格式有误，未修改标签。");
++        return;
++      }
+       const nextSource = setNoteTags(activeDocument.rawSource, tags);
+       if (nextSource === activeDocument.rawSource) {
+         return;
+       }
+       handleDocumentChangeWithEditTracking(activeDocument.path, nextSource);
+     },
+-    [activeDocument, handleDocumentChangeWithEditTracking],
++    [activeDocument, handleDocumentChangeWithEditTracking, setErrorMessage],
+   );
+ 
+   // 纯排版变换：走原始 handleDocumentChange（不打"已编辑"标记），
+diff --git a/tests/unit/notes/vault-yaml-isolation.property.test.ts b/tests/unit/notes/vault-yaml-isolation.property.test.ts
+new file mode 100644
+index 0000000..140fbd3
+--- /dev/null
++++ b/tests/unit/notes/vault-yaml-isolation.property.test.ts
+@@ -0,0 +1,137 @@
++import fc from "fast-check";
++import { describe, expect, it, vi } from "vitest";
++import { createNoteDocument } from "@/features/notes/documents/document-repository";
++import { parseFrontmatterDocument } from "@/features/notes/documents/frontmatter";
++import { composeEditableNoteSource, parseEditableNoteSource, parseVisibleNoteBody } from "@/features/notes/documents/note-editing-source";
++import { setNoteTags } from "@/features/notes/documents/note-tags";
++import { buildRenameNotePlan } from "@/features/notes/documents/rename-note-plan";
++import { parseMarkdownNote, serializeMarkdownNote } from "@/features/notes/markdown-codec";
++import { createVaultStore } from "@/features/notes/vault/vault-store";
++import type { VaultClient } from "@/features/notes/vault/vault-types";
++import { getEditedFilenameTitle } from "@/features/notes/workbench/notes-filename-title";
++import { saveNoteToVault } from "@/features/notes/workbench/notes-save-to-vault";
++
++const errorLine = "description: Orientation for the bureau plugin — the records-office model: one";
++const broken = fc.constantFrom(
++  errorLine,
++  "description: [unfinished",
++  "name: repeated",
++  "name2: *missing",
++  "loop: &loop [*loop]",
++  "map: { child: [1 }",
++);
++const eol = fc.constantFrom("\r\n", "\n");
++const bom = fc.constantFrom("", "\uFEFF");
++const letters = fc.stringMatching(/^[a-z]{2,16}$/);
++const path = "skills/bureau/SKILL.md";
++const header = (line: string, nl = "\n", prefix = "") =>
++  prefix + ["---", "name: bureau", line, "# 中文API [[old]]", "tags: [hidden]", "---", ""].join(nl);
++
++function vault(files: Map<string, string>): VaultClient {
++  return {
++    rootPath: "C:/test",
++    listEntries: async () => [...files].map(([path, source]) => ({
++      kind: "file", path, name: path.split("/").at(-1)!, size: source.length,
++      mtime: "2026-12-14T00:00:00.000Z",
++    })),
++    readFile: async (path) => files.get(path) ?? null,
++    writeFile: async (path, text) => { files.set(path, text); },
++    deleteEntry: vi.fn(), createDirectory: vi.fn(), moveEntry: vi.fn(),
++    renameEntry: vi.fn(), subscribeToChanges: () => () => undefined,
++  };
++}
++
++describe("isolated note frontmatter during edit and save", () => {
++  it("does not let a sibling's invalid YAML abort a saved note's link-aware rename", async () => {
++    const prefix = header(errorLine);
++    const files = new Map([["old.md", "# Old"], [path, prefix + "# Guide\n[[old]]"]]);
++    const client = vault(files);
++    const store = createVaultStore(client);
++    await store.refresh({ eagerPaths: ["old.md"] });
++    const saved = await saveNoteToVault(client, {
++      expectedRawSource: "# Old", path: "old.md", rawSource: "# New", saveType: "auto",
++    });
++    expect(saved.status).toBe("saved");
++    expect(files.get("old.md")).toBe("# New");
++    expect(() => parseFrontmatterDocument(prefix)).toThrow(/Nested mappings.*line 2, column 14/);
++    const snapshot = await store.refresh({ loadAll: true });
++    expect(snapshot.documents).toHaveLength(2);
++    const plan = buildRenameNotePlan(snapshot.documents, {
++      path: "old.md", nextTitle: "New", preserveTitle: true,
++    });
++    expect(plan.writes).toContainEqual({ path, rawSource: prefix + "# Guide\n[[new]]" });
++    expect(files.get(path)).toBe(prefix + "# Guide\n[[old]]");
++  });
++
++  it("keeps malformed metadata opaque while indexing and editing the real body", () => {
++    fc.assert(fc.property(broken, eol, bom, letters, (line, nl, mark, title) => {
++      const prefix = header(line, nl, mark);
++      const rawSource = prefix + "# " + title + nl + "hello [[seen]] #visible";
++      const doc = createNoteDocument({ path, rawSource, mtime: null });
++      expect(doc.rawSource).toBe(rawSource);
++      expect(doc.frontmatter).toEqual({});
++      expect(doc.invalidFrontmatter).toBe(true);
++      expect(() => setNoteTags(rawSource, ["new"])).toThrow(/未修改标签/);
++      expect(doc.parsed.title).toBe(title);
++      expect(doc.parsed.tags).toEqual(["visible"]);
++      expect(doc.parsed.links.map(link => link.target)).toEqual(["seen"]);
++      const source = parseEditableNoteSource(rawSource, path);
++      const edited = composeEditableNoteSource(source, { title, bodySource: source.bodySource + "!" });
++      expect(edited).toBe(rawSource + "!");
++      expect(getEditedFilenameTitle(path, "# Before", edited, edited)).toBeNull();
++      expect(getEditedFilenameTitle(path, edited, "# Fixed", "# Fixed")).toBeNull();
++      const page = parseMarkdownNote({ fileName: "SKILL.md", markdown: rawSource })!;
++      expect(serializeMarkdownNote(page)).toBe(rawSource);
++    }));
++  });
++
++  it("keeps opaque bytes through auto/manual save and rejects concurrent disk changes", async () => {
++    await fc.assert(fc.asyncProperty(broken, eol, bom, letters, fc.boolean(), async (line, nl, mark, text, auto) => {
++      const prefix = header(line, nl, mark);
++      const source = prefix + "text";
++      const files = new Map([[path, source]]);
++      const client = vault(files);
++      const edited = composeEditableNoteSource(parseEditableNoteSource(source, path), {
++        title: "SKILL", bodySource: text,
++      });
++      const input = { expectedRawSource: source, path, rawSource: edited, saveType: auto ? "auto" as const : "manual" as const };
++      await saveNoteToVault(client, input);
++      expect(files.get(path)).toBe(prefix + text);
++      files.set(path, "external change");
++      expect((await saveNoteToVault(client, input)).status).toBe("conflict");
++      expect(files.get(path)).toBe("external change");
++    }), { numRuns: 40 });
++  });
++
++  it("protects nested fences, closed-at-EOF blocks, and valid metadata after repair", () => {
++    fc.assert(fc.property(eol, bom, letters, (nl, mark, text) => {
++      const prefix = header(errorLine, nl, mark);
++      const body = header("description: ordinary", nl) + text;
++      const editable = parseEditableNoteSource(prefix + body, path);
++      expect(composeEditableNoteSource(editable, parseVisibleNoteBody(body, path))).toBe(prefix + body);
++
++      const eof = parseEditableNoteSource(prefix.slice(0, -nl.length), path);
++      expect(composeEditableNoteSource(eof, { title: eof.title, bodySource: text })).toBe(prefix + text);
++      const valid = header('description: "valid: value"', nl, mark);
++      const doc = createNoteDocument({ rawSource: valid + text, mtime: null, path });
++      expect(doc.invalidFrontmatter).toBeFalsy();
++      expect(doc.frontmatter.description).toBe("valid: value");
++      expect(doc.parsed.tags).toEqual(["hidden"]);
++      const repaired = parseEditableNoteSource(doc.rawSource, path);
++      expect(composeEditableNoteSource(repaired, {
++        title: repaired.title, bodySource: text + "!",
++      })).toBe(valid + text + "!");
++      expect(parseFrontmatterDocument(setNoteTags(doc.rawSource, ["new"])).frontmatter.tags).toEqual(["new"]);
++    }));
++  });
++
++  it("does not hide real IO failures", async () => {
++    const client = vault(new Map([[path, "original"]]));
++    client.writeFile = async () => { throw new Error("ENOSPC"); };
++    await expect(saveNoteToVault(client, {
++      path, expectedRawSource: "original", rawSource: header(errorLine) + "body", saveType: "auto",
++    })).rejects.toThrow("ENOSPC");
++    client.readFile = async () => { throw new Error("EACCES"); };
++    await expect(createVaultStore(client).refresh({ loadAll: true })).rejects.toThrow("EACCES");
++  });
++});
+diff --git a/tests/unit/notes/vault-yaml-rich-editor.test.tsx b/tests/unit/notes/vault-yaml-rich-editor.test.tsx
+new file mode 100644
+index 0000000..8612355
+--- /dev/null
++++ b/tests/unit/notes/vault-yaml-rich-editor.test.tsx
+@@ -0,0 +1,27 @@
++import { act, render, waitFor } from "@testing-library/react";
++import type { EditorView } from "prosemirror-view";
++import { expect, it, vi } from "vitest";
++import { NotesRichEditorPane } from "@/components/notes-v2/notes-rich-editor-pane";
++import { createNoteDocument } from "@/features/notes/documents/document-repository";
++import type { NotesEditorBridge } from "@/features/notes/editor/editor-types";
++
++it("edits text through ProseMirror without rendering or reserializing a broken Windows YAML block", async () => {
++  const prefix = "\uFEFF---\r\nname: bureau\r\ndescription: Orientation: problem\r\n---\r\n";
++  const document = createNoteDocument({ rawSource: prefix + "正文", mtime: null, path: "guide.md" });
++  const bridge: { current: NotesEditorBridge | null } = { current: null };
++  const onDocumentChange = vi.fn();
++  const mounted = render(
++    <NotesRichEditorPane
++      document={document}
++      documents={[document]}
++      onBridgeReady={value => { bridge.current = value; }}
++      onDocumentChange={onDocumentChange}
++    />,
++  );
++  await waitFor(() => expect(bridge.current?.view).toBeTruthy());
++  const view = bridge.current!.view as EditorView;
++  expect(view.state.doc.textContent).toBe("正文");
++  act(() => { view.dispatch(view.state.tr.insertText("结尾", 3)); });
++  mounted.unmount();
++  expect(onDocumentChange).toHaveBeenLastCalledWith(prefix + "正文结尾");
++});
