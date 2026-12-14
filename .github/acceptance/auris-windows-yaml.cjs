@@ -97,7 +97,8 @@ async function main(){
       assert.equal(await read(brokenPath),brokenOriginal)
       assert.equal(await read(path.join(vault,'SKILL.md')),brokenOriginal.replaceAll('\r\n','\n'))
       assert.match(await read(path.join(vault,'linker.md')),/\[\[original-note-shine(?:\|[^\]]+)?\]\]/i)
-      await expect(banner()).not.toContainText(errText)
+      await expect(banner()).toHaveCount(0)
+      await expect(page.getByText(errText,{exact:false})).toHaveCount(0)
       await savePng('01-healthy-title-sync')
       record('healthy rename, disk content and backlink survive unrelated YAML',startEdit)
       const startBroken=performance.now()
@@ -105,7 +106,7 @@ async function main(){
       let editor=page.locator('.ProseMirror[contenteditable=true],.cm-content[contenteditable=true]').first()
       await expect(editor).toContainText('Independent-broken-note-body')
       if(await rich().isVisible())await rich().locator('p').filter({hasText:'Independent-broken-note-body'}).click()
-      else {await editor.click();await page.keyboard.press('Control+End')}
+      else await editor.locator('.cm-line').filter({hasText:'Independent-broken-note-body'}).click()
       await page.keyboard.press('End')
       await page.keyboard.type(' '+marker)
       await page.keyboard.press('Control+s')

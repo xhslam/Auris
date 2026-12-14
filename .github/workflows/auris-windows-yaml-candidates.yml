@@ -1,4 +1,4 @@
-name: Auris Windows YAML five-way acceptance
+name: Auris Windows YAML five-way native verification
 on:
   push:
     branches: [verify/auris-windows-yaml-candidates]
@@ -110,3 +110,10 @@ jobs:
           name: auris-windows-yaml-candidate-${{ matrix.edition }}
           path: evidence/
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always() && (matrix.edition == 'C' || matrix.edition == 'E')
+        with:
+          name: auris-proof-installer-${{ matrix.edition }}
+          path: source/release/Auris-1.0.59-win-x64.exe
+          if-no-files-found: ignore
+          retention-days: 7
