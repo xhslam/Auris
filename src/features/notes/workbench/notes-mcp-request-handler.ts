@@ -1,6 +1,7 @@
 import {
   composeEditableNoteSource,
   parseEditableNoteSource,
+  parseVisibleNoteBody,
 } from "@/features/notes/documents/note-editing-source";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
 import type {
@@ -116,7 +117,7 @@ function getLiveDocumentSource(
   const editorSource = bridge.getSource();
 
   if (editorMode === "wysiwyg") {
-    const wysiwygDocument = parseEditableNoteSource(
+    const wysiwygDocument = parseVisibleNoteBody(
       editorSource,
       document.path,
     );

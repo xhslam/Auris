@@ -35,6 +35,7 @@ export type NoteDocument = {
   fileName: string;
   formatId?: NotesFormatId;
   frontmatter: Record<string, unknown>;
+  invalidFrontmatter?: boolean;
   mtime: string | null;
   parsed: ParsedNoteIndex;
   path: string;

@@ -1,3 +1,4 @@
+import { splitFrontmatterBlock } from "@/features/notes/documents/frontmatter";
 import { normalizeCjkSpacing } from "@/features/notes/editor/cjk-format-rules";
 import { repairSplitSurrogateEntities } from "@/features/notes/markdown/surrogate-repair";
 import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
@@ -40,8 +41,10 @@ export async function saveNoteToVault(
   const markdownSource = input.rawSource.startsWith("\uFEFF")
     ? input.rawSource.slice(1)
     : input.rawSource;
+  const header = isMarkdown ? splitFrontmatterBlock(markdownSource) : null;
   const normalizedSource = isMarkdown
-    ? `${hasBom ? "\uFEFF" : ""}${repairSplitSurrogateEntities(normalizeCjkSpacing(markdownSource))}`
+    ? (hasBom ? "\uFEFF" : "") + (header?.prefix ?? "") +
+      repairSplitSurrogateEntities(normalizeCjkSpacing(header?.bodySource ?? markdownSource))
     : input.rawSource;
   const saveToken = registerPendingNoteSave(input.path, normalizedSource);
 

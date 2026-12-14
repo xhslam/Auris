@@ -29,6 +29,7 @@ import {
   NEW_NOTE_BODY_PLACEHOLDER,
   composeEditableNoteSource,
   parseEditableNoteSource,
+  parseVisibleNoteBody,
 } from "@/features/notes/documents/note-editing-source";
 import {
   createNotesRichEditorBridge,
@@ -627,7 +628,7 @@ export function NotesRichEditorPane({
     const nextWysiwygSource = serializeNotesRichMarkdown(view.state.doc);
     lastAppliedSourceRef.current = nextWysiwygSource;
 
-    const nextEditableDocument = parseEditableNoteSource(
+    const nextEditableDocument = parseVisibleNoteBody(
       nextWysiwygSource,
       currentEditableDocument.path,
     );

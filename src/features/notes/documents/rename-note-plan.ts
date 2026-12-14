@@ -78,11 +78,12 @@ export function buildRenameNotePlan(
             // Automatic filename sync follows the editor, never the reverse.
             input.preserveTitle ? document.rawSource : rewriteDocumentTitle(document, input.nextTitle),
             renameInput,
+            document.invalidFrontmatter,
           ),
         };
       }
 
-      const nextSource = renameWikiLinks(document.rawSource, renameInput);
+      const nextSource = renameWikiLinks(document.rawSource, renameInput, document.invalidFrontmatter);
 
       if (nextSource === document.rawSource) {
         return null;

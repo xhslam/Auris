@@ -17,6 +17,7 @@ export type NotePage = {
   blocks: NoteBlock[];
   fileName: string;
   frontmatter?: Record<string, unknown>;
+  opaqueFrontmatter?: { prefix: string; title: string };
   icon: string;
   id: string;
   markdownBody: string;

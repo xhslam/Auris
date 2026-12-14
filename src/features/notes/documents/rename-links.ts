@@ -1,3 +1,4 @@
+import { splitFrontmatterBlock } from "@/features/notes/documents/frontmatter";
 import { ensureMarkdownPath, getVaultBasename, normalizeVaultPath } from "@/features/notes/vault/vault-path";
 
 type RenameWikiLinksInput = {
@@ -27,10 +28,12 @@ function buildReplacementTarget(path: string, originalTarget: string) {
   return normalizedPath.replace(/\.md$/i, "");
 }
 
-export function renameWikiLinks(source: string, input: RenameWikiLinksInput) {
+export function renameWikiLinks(source: string, input: RenameWikiLinksInput, protectFrontmatter = false) {
+  // A damaged header is opaque, even when it contains matching wiki syntax.
+  const block = protectFrontmatter ? splitFrontmatterBlock(source) : null;
   const targetVariants = buildTargetVariants(input.fromPath);
 
-  return source.replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, content: string) => {
+  return (block?.prefix ?? "") + (block?.bodySource ?? source).replace(/\[\[([^[\]]+)\]\]/g, (fullMatch, content: string) => {
     const [rawTarget, rawAlias] = content.split("|");
     const [targetPath, heading] = rawTarget.split("#");
     const normalizedTarget = normalizeVaultPath(targetPath);
