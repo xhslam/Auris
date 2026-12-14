@@ -1,0 +1,47 @@
+name: Auris Windows local note YAML source reproduction
+on:
+  push:
+    branches: [verify/auris-windows-yaml-baseline]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5a1593de9a7ab3b808e897af70156fc1c84b1be9
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - run: npm ci
+        working-directory: source
+      - name: Download and start the published v1.0.59 Windows installer
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'Auris-1.0.59-win-x64.exe'
+          curl.exe -fSL --retry 3 'https://github.com/xhslam/Auris/releases/download/v1.0.59/Auris-1.0.59-win-x64.exe' -o "$installer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dest = Join-Path $env:RUNNER_TEMP 'auris-yaml-baseline'
+          $p = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dest") -PassThru -Wait
+          $exe = Join-Path $dest 'Auris.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'NSIS did not install Auris' }
+          node ../harness/.github/acceptance/auris-windows-yaml.cjs $exe $installer ../evidence baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auris-official-windows-yaml-before
+          path: evidence/
+          retention-days: 14
