@@ -2,6 +2,11 @@
 
 Each new stable tag must have its own `## X.Y.Z - YYYY-MM-DD` section. The release description and in-app update card use the same notes.
 
+## 1.0.60 - 2026-12-14
+
+- 修复一个笔记的 YAML 文件头格式有误时，可能打断其他笔记改名和反链更新、并在编辑期间弹出错误的问题。
+- 文件头有误的笔记也能继续编辑和保存正文，原始文件头不会被自动重写；真实保存错误和外部冲突仍会报告。
+
 ## 1.0.59 - 2026-12-13
 
 - 修复 Codex 以 MCP 模式调用 Auris 时，意外弹出笔记主窗口的问题。正常打开 Auris 不受影响。
