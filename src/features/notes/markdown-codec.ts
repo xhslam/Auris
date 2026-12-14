@@ -7,13 +7,7 @@ import {
 } from "@/features/notes/note-model";
 import type { NoteBlock, NotePage } from "@/features/notes/note-types";
 import YAML from "yaml";
-
-type ParsedFrontmatter = {
-  icon?: string;
-  id?: string;
-  title?: string;
-  updatedAt?: string;
-} & Record<string, unknown>;
+import { joinFrontmatter, readNoteSource } from "@/features/notes/documents/frontmatter";
 
 type ParseMarkdownNoteInput = {
   fileName: string;
@@ -21,34 +15,6 @@ type ParseMarkdownNoteInput = {
   relativePath?: string;
   updatedAt?: string;
 };
-
-function parseFrontmatter(source: string) {
-  if (!source.startsWith("---\n")) {
-    return {
-      body: source.trim(),
-      frontmatter: {} as ParsedFrontmatter,
-    };
-  }
-
-  const endIndex = source.indexOf("\n---\n", 4);
-
-  if (endIndex === -1) {
-    return {
-      body: source.trim(),
-      frontmatter: {} as ParsedFrontmatter,
-    };
-  }
-
-  const rawFrontmatter = source.slice(4, endIndex);
-  const body = source.slice(endIndex + 5).trim();
-  const parsed = YAML.parse(rawFrontmatter);
-  const frontmatter: ParsedFrontmatter =
-    parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as ParsedFrontmatter)
-      : {};
-
-  return { body, frontmatter };
-}
 
 function renderFrontmatterScalar(value: unknown, options?: { quoteStrings?: boolean }) {
   if (typeof value === "string") {
@@ -191,6 +157,12 @@ function stripH1FromBody(body: string, title?: string) {
 }
 
 export function serializeMarkdownNote(page: NotePage) {
+  if (page.opaqueFrontmatter) {
+    if (page.title !== page.opaqueFrontmatter.title || Object.keys(page.frontmatter ?? {}).length) {
+      throw new Error("笔记元数据格式有误，未修改元数据。");
+    }
+    return joinFrontmatter(page.opaqueFrontmatter.prefix, page.markdownBody);
+  }
   const coreKeys = new Set(["icon", "id", "title", "updatedAt"]);
   const additionalFrontmatter = Object.entries(page.frontmatter ?? {})
     .filter(([key]) => !coreKeys.has(key))
@@ -224,24 +196,28 @@ export function parseMarkdownNote({
     return null;
   }
 
-  const { body, frontmatter } = parseFrontmatter(trimmed);
+  const { bodySource, frontmatter, invalidFrontmatter, prefix } = readNoteSource(markdown);
+  const body = bodySource.trim();
+  const text = (key: string) => typeof frontmatter[key] === "string" ? frontmatter[key] : undefined;
   const fallbackTitle = extractTitleFromBody(body);
-  const resolvedTitle = frontmatter.title ?? fallbackTitle ?? fileName.replace(/\.md$/i, "");
-  const markdownBody = stripH1FromBody(body, resolvedTitle);
+  const resolvedTitle = text("title") ?? fallbackTitle ?? fileName.replace(/\.md$/i, "");
+  const markdownBody = invalidFrontmatter ? bodySource : stripH1FromBody(body, resolvedTitle);
 
-  return createNotePage({
+  const page = createNotePage({
     blocks: createCompatBlocks(markdownBody),
     fileName,
     frontmatter,
-    icon: frontmatter.icon ?? getDefaultNoteIcon(),
-    id: frontmatter.id ?? createStableNoteIdFromFileName(fileName),
+    icon: text("icon") ?? getDefaultNoteIcon(),
+    id: text("id") ?? createStableNoteIdFromFileName(fileName),
     markdownBody,
     relativePath: relativePath ?? fileName,
     title: resolvedTitle,
     // 文件系统修改时间代表 Vault 中真实的最近变更；无法取得时才回退到
     // Auris frontmatter，避免普通 Markdown 在每次扫描时都被标记成“刚更新”。
-    updatedAt: updatedAt ?? frontmatter.updatedAt,
+    updatedAt: updatedAt ?? text("updatedAt"),
   });
+  if (invalidFrontmatter) page.opaqueFrontmatter = { prefix, title: page.title };
+  return page;
 }
 
 export function createMarkdownFileName(title: string, id: string) {

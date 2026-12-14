@@ -1,5 +1,5 @@
 import type { NoteDocument, ParsedNoteIndex } from "@/features/notes/documents/document-types";
-import { parseFrontmatterDocument } from "@/features/notes/documents/frontmatter";
+import { readNoteSource } from "@/features/notes/documents/frontmatter";
 import { buildMarkdownIndex } from "@/features/notes/documents/markdown-index";
 import { getFormatDescriptor } from "@/features/notes/formats/format-registry";
 import { getVaultBasename, getVaultFileName } from "@/features/notes/vault/vault-path";
@@ -156,14 +156,15 @@ export function createNoteDocument(input: {
     };
   }
 
-  const frontmatterDocument = parseFrontmatterDocument(input.rawSource);
-  const baseIndex = buildMarkdownIndex(frontmatterDocument.bodySource);
+  const frontmatterDocument = readNoteSource(input.rawSource);
+  const baseIndex = buildMarkdownIndex(frontmatterDocument.bodySource.trim());
 
   return {
     basename: getVaultBasename(input.path),
     fileName: getVaultFileName(input.path),
     formatId: format.id,
     frontmatter: frontmatterDocument.frontmatter,
+    ...(frontmatterDocument.invalidFrontmatter && { invalidFrontmatter: true }),
     mtime: input.mtime,
     parsed: {
       ...mergeParsedIndex(input.path, frontmatterDocument.frontmatter, baseIndex),

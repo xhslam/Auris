@@ -647,6 +647,10 @@ function NotesPageContent({ resumeNoteId = null }: NotesPageClientProps) {
         updateInternalActiveTags(tags);
         return;
       }
+      if (activeExternalDocument.invalidFrontmatter) {
+        toast.error("笔记元数据格式有误，未修改标签。");
+        return;
+      }
       handleExternalDocumentChange(
         activeExternalFile.id,
         setNoteTags(activeExternalFile.rawSource, tags),

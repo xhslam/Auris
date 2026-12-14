@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { joinFrontmatter, readNoteSource } from "@/features/notes/documents/frontmatter";
 import { getVaultBasename } from "@/features/notes/vault/vault-path";
 
 const FRONTMATTER_BOUNDARY = "---";
@@ -13,42 +14,16 @@ export type EditableNoteSource = {
   bodySource: string;
   frontmatter: Record<string, unknown>;
   hasSpacerAfterTitleHeading: boolean;
+  retained?: {
+    prefix: string;
+    fields: Record<string, unknown>;
+    heading: string;
+    invalid: boolean;
+  };
   path: string;
   title: string;
   titleStorage: EditableNoteTitleStorage;
 };
-
-function parseFrontmatterPreservingBody(rawSource: string) {
-  if (!rawSource.startsWith(`${FRONTMATTER_BOUNDARY}\n`)) {
-    return {
-      bodySource: rawSource,
-      frontmatter: {},
-    };
-  }
-
-  const endOffset = rawSource.indexOf(
-    `\n${FRONTMATTER_BOUNDARY}\n`,
-    FRONTMATTER_BOUNDARY.length + 1,
-  );
-
-  if (endOffset === -1) {
-    return {
-      bodySource: rawSource,
-      frontmatter: {},
-    };
-  }
-
-  const rawFrontmatter = rawSource.slice(FRONTMATTER_BOUNDARY.length + 1, endOffset);
-  const parsed = YAML.parse(rawFrontmatter);
-
-  return {
-    bodySource: rawSource.slice(endOffset + FRONTMATTER_BOUNDARY.length + 2),
-    frontmatter:
-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {},
-  };
-}
 
 function extractLeadingTitleHeading(bodySource: string) {
   const newlineIndex = bodySource.indexOf("\n");
@@ -63,9 +38,9 @@ function extractLeadingTitleHeading(bodySource: string) {
   let remainder = newlineIndex === -1 ? "" : bodySource.slice(newlineIndex + 1);
   let hasSpacerAfterTitleHeading = false;
 
-  if (remainder.startsWith("\n")) {
+  if (/^\r?\n/.test(remainder)) {
     hasSpacerAfterTitleHeading = true;
-    remainder = remainder.slice(1);
+    remainder = remainder.replace(/^\r?\n/, "");
   }
 
   return {
@@ -119,53 +94,38 @@ function buildBodyWithTitleHeading(
   return `# ${title}${hasSpacerAfterTitleHeading ? "\n\n" : "\n"}${bodySource}`;
 }
 
+// The visible editor buffer has already had its metadata removed. A second
+// pair of horizontal rules (or freshly pasted YAML) is part of the body.
+export function parseVisibleNoteBody(bodySource: string, path: string) {
+  const heading = extractLeadingTitleHeading(bodySource);
+  return {
+    bodySource: heading?.bodySource ?? bodySource,
+    title: heading?.title || getVaultBasename(path),
+  };
+}
+
 export function parseEditableNoteSource(
   rawSource: string,
   path: string,
 ): EditableNoteSource {
-  const { bodySource, frontmatter } = parseFrontmatterPreservingBody(rawSource);
-  const fallbackTitle = getVaultBasename(path);
-  const frontmatterTitle =
-    typeof frontmatter.title === "string" ? frontmatter.title.trim() : "";
-  const headingTitle = extractLeadingTitleHeading(bodySource);
-
-  if (frontmatterTitle) {
-    return {
-      bodyLineStart:
-        headingTitle?.title === frontmatterTitle ? headingTitle.bodyLineStart : 0,
-      bodySource:
-        headingTitle?.title === frontmatterTitle ? headingTitle.bodySource : bodySource,
-      frontmatter,
-      hasSpacerAfterTitleHeading:
-        headingTitle?.title === frontmatterTitle
-          ? headingTitle.hasSpacerAfterTitleHeading
-          : false,
-      path,
-      title: frontmatterTitle,
-      titleStorage: "frontmatter",
-    };
-  }
-
-  if (headingTitle) {
-    return {
-      bodyLineStart: headingTitle.bodyLineStart,
-      bodySource: headingTitle.bodySource,
-      frontmatter,
-      hasSpacerAfterTitleHeading: headingTitle.hasSpacerAfterTitleHeading,
-      path,
-      title: headingTitle.title || fallbackTitle,
-      titleStorage: "heading",
-    };
-  }
-
+  const { bodySource, frontmatter, prefix, invalidFrontmatter } = readNoteSource(rawSource);
+  const yamlTitle = typeof frontmatter.title === "string" ? frontmatter.title.trim() : "";
+  const heading = extractLeadingTitleHeading(bodySource);
+  const detached = !yamlTitle || heading?.title === yamlTitle ? heading : null;
   return {
-    bodyLineStart: 0,
-    bodySource,
+    bodyLineStart: detached?.bodyLineStart ?? 0,
+    bodySource: detached?.bodySource ?? bodySource,
     frontmatter,
-    hasSpacerAfterTitleHeading: true,
+    hasSpacerAfterTitleHeading: detached?.hasSpacerAfterTitleHeading ?? !yamlTitle,
     path,
-    title: fallbackTitle,
-    titleStorage: "virtual",
+    retained: prefix ? {
+      prefix,
+      fields: frontmatter,
+      heading: detached ? bodySource.slice(0, bodySource.length - detached.bodySource.length) : "",
+      invalid: invalidFrontmatter,
+    } : undefined,
+    title: yamlTitle || heading?.title || getVaultBasename(path),
+    titleStorage: yamlTitle ? "frontmatter" : heading ? "heading" : "virtual",
   };
 }
 
@@ -178,6 +138,21 @@ export function composeEditableNoteSource(
 ) {
   const nextTitle = nextState.title.trim() || getVaultBasename(source.path);
 
+  const retained = source.retained;
+  if (retained?.invalid && (retained.fields !== source.frontmatter || Object.keys(source.frontmatter).length)) {
+    throw new Error("笔记元数据格式有误，未修改元数据。");
+  }
+  if (retained && retained.fields === source.frontmatter) {
+    if (source.title === nextTitle) {
+      const body = joinFrontmatter(retained.heading, nextState.bodySource);
+      return joinFrontmatter(retained.prefix, body);
+    }
+    if (source.titleStorage !== "frontmatter") {
+      return joinFrontmatter(retained.prefix, buildBodyWithTitleHeading(
+        nextTitle, nextState.bodySource, source.hasSpacerAfterTitleHeading,
+      ));
+    }
+  }
   if (source.titleStorage === "frontmatter") {
     return composeRawNoteSource(
       {

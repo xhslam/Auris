@@ -320,6 +320,12 @@ export function NotesWorkbenchBottomRight({
             <dt>状态</dt>
             <dd data-save-state={documentSaveState}>{saveStateLabel}</dd>
           </div>
+          {activeDocument?.invalidFrontmatter ? (
+            <div className="notes-v2__overflow-stat-row">
+              <dt>元数据</dt>
+              <dd>格式有误，已保留原文。可继续编辑正文。</dd>
+            </div>
+          ) : null}
           {selectionState ? (
             <div className="notes-v2__overflow-stat-row">
               <dt>{selectionLength > 0 ? "选中" : "光标"}</dt>

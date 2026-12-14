@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { readNoteSource } from "@/features/notes/documents/frontmatter";
 
 const BOUNDARY = "---";
 
@@ -16,31 +17,18 @@ export function setNoteTags(rawSource: string, tags: string[]): string {
     new Set(tags.map((tag) => tag.trim().replace(/^#+/, "").trim()).filter(Boolean)),
   );
 
-  const hasFrontmatter = rawSource.startsWith(`${BOUNDARY}\n`);
-
-  if (!hasFrontmatter) {
-    if (normalized.length === 0) {
-      return rawSource;
-    }
-    const block = YAML.stringify({ tags: normalized }).replace(/\n+$/, "");
-    return `${BOUNDARY}\n${block}\n${BOUNDARY}\n\n${rawSource.replace(/^\n+/, "")}`;
+  const { rawFrontmatter, bodySource: body, invalidFrontmatter } = readNoteSource(rawSource);
+  if (invalidFrontmatter) throw new Error("笔记元数据格式有误，未修改标签。");
+  const bom = rawSource.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const newline = rawSource.includes("\r\n") ? "\r\n" : "\n";
+  if (rawFrontmatter === null) {
+    if (!normalized.length) return rawSource;
+    const block = YAML.stringify({ tags: normalized }).trimEnd().replaceAll("\n", newline);
+    const content = rawSource.slice(bom.length).replace(/^(?:\r?\n)+/, "");
+    return bom + [BOUNDARY, block, BOUNDARY, "", content].join(newline);
   }
 
-  const endOffset = rawSource.indexOf(`\n${BOUNDARY}\n`, BOUNDARY.length + 1);
-
-  if (endOffset === -1) {
-    // Malformed (no closing boundary) — treat the whole thing as body.
-    if (normalized.length === 0) {
-      return rawSource;
-    }
-    const block = YAML.stringify({ tags: normalized }).replace(/\n+$/, "");
-    return `${BOUNDARY}\n${block}\n${BOUNDARY}\n\n${rawSource.replace(/^\n+/, "")}`;
-  }
-
-  const rawFrontmatter = rawSource.slice(BOUNDARY.length + 1, endOffset);
-  const body = rawSource.slice(endOffset + BOUNDARY.length + 2);
-
-  const lines = rawFrontmatter.split("\n");
+  const lines = rawFrontmatter.split(/\r?\n/);
   const kept: string[] = [];
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -63,8 +51,8 @@ export function setNoteTags(rawSource: string, tags: string[]): string {
 
   if (!nextFrontmatter) {
     // Nothing left in the frontmatter — drop the block entirely.
-    return body.replace(/^\n+/, "");
+    return bom + body.replace(/^(?:\r?\n)+/, "");
   }
 
-  return `${BOUNDARY}\n${nextFrontmatter}\n${BOUNDARY}\n${body}`;
+  return bom + [BOUNDARY, nextFrontmatter.replaceAll("\n", newline), BOUNDARY, body].join(newline);
 }

@@ -2,21 +2,21 @@ import {
   composeEditableNoteSource,
   parseEditableNoteSource,
 } from "@/features/notes/documents/note-editing-source";
-import { parseFrontmatterDocument } from "@/features/notes/documents/frontmatter";
+import { readNoteSource } from "@/features/notes/documents/frontmatter";
 import type { NoteDocument } from "@/features/notes/documents/document-types";
 import type { NotePage } from "@/features/notes/note-types";
 import { resolveLearningDependencyReviewForPage } from "@/features/learning-memory/learning-dependency-sync";
 import { rebaseLearningDependencySnapshot } from "@/features/learning-memory/learning-dependency-review";
 
 function toNotePage(document: NoteDocument): NotePage {
-  const parsed = parseFrontmatterDocument(document.rawSource);
+  const parsed = readNoteSource(document.rawSource);
   return {
     blocks: [],
     fileName: document.fileName,
     frontmatter: document.frontmatter,
     icon: "N",
     id: document.path,
-    markdownBody: parsed.bodySource,
+    markdownBody: parsed.bodySource.trim(),
     relativePath: document.path,
     title: document.parsed.title ?? document.basename ?? document.path,
     updatedAt: document.mtime ?? "",

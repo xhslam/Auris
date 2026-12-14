@@ -565,13 +565,17 @@ export function useNotesWorkbenchFacade(options?: UseNotesWorkbenchOptions) {
       ) {
         return;
       }
+      if (activeDocument.invalidFrontmatter) {
+        setErrorMessage("笔记元数据格式有误，未修改标签。");
+        return;
+      }
       const nextSource = setNoteTags(activeDocument.rawSource, tags);
       if (nextSource === activeDocument.rawSource) {
         return;
       }
       handleDocumentChangeWithEditTracking(activeDocument.path, nextSource);
     },
-    [activeDocument, handleDocumentChangeWithEditTracking],
+    [activeDocument, handleDocumentChangeWithEditTracking, setErrorMessage],
   );
 
   // 纯排版变换：走原始 handleDocumentChange（不打"已编辑"标记），
