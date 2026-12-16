@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+unset CDPATH NODE_OPTIONS NODE_PATH
+here=$(cd -P -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
+exe="$here/../MacOS/Auris"
+entry="$here/app.asar/electron/auris-notes-mcp-server.mjs"
+if [ ! -x "$exe" ] || [ ! -f "$here/app.asar" ]; then
+  printf '%s\n' 'Auris MCP: incomplete app bundle' >&2
+  exit 1
+fi
+export ELECTRON_RUN_AS_NODE=1 AURIS_MCP_REEXEC=1
+case "${1-}" in
+  --health-check) exec "$exe" "$entry" --health-check ;;
+  *) exec "$exe" "$entry" ;;
+esac
