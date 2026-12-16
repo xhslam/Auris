@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { parse: parseToml, stringify: stringifyToml } = require("smol-toml");
@@ -132,7 +133,7 @@ function buildServerEntry(
   return {
     ...existing,
     args: [
-      serverScriptPath,
+      ...(serverScriptPath ? [serverScriptPath] : []),
       ...existingArgs.filter((argument) => !isOwnedScriptArgument(argument)),
     ],
     command: execPath,
@@ -198,7 +199,7 @@ function isEntryCurrent(entry, { execPath, serverScriptPath }, format = "json") 
   const args = Array.isArray(entry.args) ? entry.args : [];
   return (
     entry.command === execPath &&
-    args.includes(serverScriptPath) &&
+    (serverScriptPath ? args.includes(serverScriptPath) : !args.some(isOwnedScriptArgument)) &&
     typeof entry.env?.[CLIENT_ID_ENV] === "string" &&
     entry.env[CLIENT_ID_ENV].length > 0 &&
     typeof entry.env?.[CLIENT_TOKEN_ENV] === "string" &&
@@ -505,13 +506,20 @@ async function applyTomlChange(definition, mutate, options) {
 
 // ---------- 对外操作 ----------
 
+function resolveClientTarget(definition, options) {
+  if (definition.id === "codex-cli" && options.codexStdioLauncher) {
+    return { execPath: options.codexStdioLauncher, serverScriptPath: null };
+  }
+  return { execPath: options.execPath, serverScriptPath: options.serverScriptPath };
+}
+
 async function listMcpClients(options) {
-  const target = { execPath: options.execPath, serverScriptPath: options.serverScriptPath };
   const definitions = getClientDefinitions(options);
   const credentialStore = getCredentialStore(options);
 
   const results = await Promise.all(
     definitions.map(async (definition) => {
+      const target = resolveClientTarget(definition, options);
       let result;
       try {
         const content = await readFileOrNull(definition.configPath, options);
@@ -557,6 +565,14 @@ async function installMcpClient(clientId, options) {
   if (definition.legacy) {
     throw new Error(`${definition.label} 已停止维护，无法安装。请使用 Antigravity CLI。`);
   }
+  const launchTarget = resolveClientTarget(definition, options);
+  if (definition.id === "codex-cli" && options.codexStdioLauncher) {
+    try {
+      await fs.promises.access(launchTarget.execPath, fs.constants.X_OK);
+    } catch {
+      throw new Error("Auris 后台启动器不存在或无法执行，未修改 Codex 配置。");
+    }
+  }
   const existingEntry = await readInstalledEntry(definition, options);
   const existingEnv = definition.format === "opencode" ? existingEntry?.environment : existingEntry?.env;
   const existingToken =
@@ -570,8 +586,7 @@ async function installMcpClient(clientId, options) {
   const target = {
     clientId,
     clientToken: credential.token,
-    execPath: options.execPath,
-    serverScriptPath: options.serverScriptPath,
+    ...launchTarget,
   };
 
   const backupPath =

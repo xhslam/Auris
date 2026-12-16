@@ -1,0 +1,30 @@
+name: Verify macOS Codex background launcher
+on:
+  push:
+    branches: [fix/macos-codex-stdio-launcher]
+    paths: ['.github/acceptance/verify-mac-codex-stdio.cjs']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      MAC_SIGNING_MODE: adhoc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run tests/unit/notes/mcp-installer.test.ts tests/unit/electron/auris-mcp-boot.property.test.ts
+      - run: npm run desktop:island:build && npm run build && npm run desktop:assemble
+      - run: npx electron-builder --mac dmg --arm64 --publish never --config.mac.identity=-
+      - run: npm exec --yes --package=@openai/codex@0.172.0-alpha.2 -- node .github/acceptance/verify-mac-codex-stdio.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auris-mac-codex-candidate
+          path: release/*.dmg
+          if-no-files-found: error
