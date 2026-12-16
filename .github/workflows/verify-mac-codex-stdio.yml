@@ -22,7 +22,7 @@ jobs:
       - run: npx vitest run tests/unit/notes/mcp-installer.test.ts tests/unit/electron/auris-mcp-boot.property.test.ts
       - run: npm run desktop:island:build && npm run build && npm run desktop:assemble
       - run: npx electron-builder --mac dmg --arm64 --publish never --config.mac.identity=-
-      - run: node .github/acceptance/verify-mac-codex-stdio.cjs
+      - run: npm exec --yes --package=@openai/codex@0.172.0-alpha.2 -- node .github/acceptance/verify-mac-codex-stdio.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: auris-mac-codex-candidate
