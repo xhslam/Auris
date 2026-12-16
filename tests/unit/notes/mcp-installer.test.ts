@@ -466,3 +466,27 @@ describe("auris mcp installer", () => {
     expect(clientById(clients, "gemini")).toBeUndefined();
   });
 });
+
+describe("macOS dedicated Codex launch target", () => {
+  it("backs up and repairs only the Auris entry, rejecting a missing launcher", async () => {
+    const legacy = makeOptions(home);
+    const config = join(home, ".codex", "config.toml");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(config, '[mcp_servers.unrelated]\ncommand = "unrelated-exe"\n');
+    await installer.installMcpClient("codex-cli", legacy);
+    const before = readFileSync(config, "utf8");
+    const launch = join(home, "Auris MCP Launcher");
+    const candidate = { ...legacy, codexStdioLauncher: launch };
+    await expect(installer.installMcpClient("codex-cli", candidate)).rejects.toThrow("未修改 Codex 配置");
+    expect(readFileSync(config, "utf8")).toBe(before);
+    writeFileSync(launch, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(clientById(await installer.listMcpClients(candidate), "codex-cli")?.status).toBe("outdated");
+    expect((await installer.installMcpClient("codex-cli", candidate)).backupPath).toBeTruthy();
+    const after = readFileSync(config, "utf8");
+    expect(after).toContain(launch);
+    expect(after).toContain("unrelated-exe");
+    expect(after).not.toContain(EXEC_PATH);
+    expect(after).not.toContain(SCRIPT_PATH);
+    expect(clientById(await installer.listMcpClients(candidate), "codex-cli")?.status).toBe("connected");
+  });
+});
