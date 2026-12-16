@@ -2628,6 +2628,9 @@ function getMcpInstallerOptions() {
     credentialStore: getMcpClientCredentialStore(),
     execPath: process.execPath,
     serverScriptPath: SERVER_SCRIPT_PATH,
+    codexStdioLauncher: app.isPackaged && process.platform === "darwin"
+      ? path.join(process.resourcesPath, "auris-notes-mcp")
+      : null,
   };
 }
 
