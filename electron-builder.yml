@@ -77,6 +77,8 @@ mac:
       role: Editor
       rank: Alternate
   extraResources:
+    - from: build/auris-notes-mcp
+      to: auris-notes-mcp
     - from: build/native/desktop-island/${arch}/AurisDesktopIslandHelper
       to: native/desktop-island/AurisDesktopIslandHelper
   # zip 是 macOS 自动更新的必需产物：electron-updater 在 mac 上只能从 zip
@@ -89,6 +91,7 @@ mac:
   # 不固定为 ad-hoc identity，否则 macOS 无法就地安装更新。
   hardenedRuntime: false
   gatekeeperAssess: false
+afterPack: scripts/prepare-macos-mcp-launcher.cjs
 afterSign: scripts/verify-macos-terminal-permissions.cjs
 dmg:
   title: Auris
