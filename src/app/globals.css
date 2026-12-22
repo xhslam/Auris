@@ -11193,17 +11193,6 @@ button {
   margin-block: 0 var(--notes-editor-block-spacing, 14px);
 }
 
-/* Oversized standalone images pan within their own block, leaving the note still. */
-.desktop-app-frame .notes-v2__editor-host--wysiwyg .ProseMirror > p:has(> img:only-child) {
-  overflow-x: auto;
-}
-
-.desktop-app-frame .notes-v2__editor-host--wysiwyg .ProseMirror > p:has(> img:only-child) > img {
-  display: block;
-  max-width: none;
-  height: auto;
-}
-
 .desktop-app-frame .notes-v2__editor-host--wysiwyg .ProseMirror h1,
 .desktop-app-frame .notes-v2__editor-host--wysiwyg .ProseMirror h2,
 .desktop-app-frame .notes-v2__editor-host--wysiwyg .ProseMirror h3 {
