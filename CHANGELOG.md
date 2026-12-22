@@ -2,6 +2,13 @@
 
 Each new stable tag must have its own `## X.Y.Z - YYYY-MM-DD` section. The release description and in-app update card use the same notes.
 
+## 1.0.61 - 2026-12-22
+
+- 正文插图按栏宽等比显示，不裁切宽截图，也不强行拉大小图。
+- 新增独立图片标签与空格快览；正文可用 Option／Alt 点击或右键查看大图，支持光标定位缩放和拖动平移。
+- 保持 Markdown 引用、原图和 Vault 权限不变。
+
+
 ## 1.0.60 - 2026-12-14
 
 - 修复一个笔记的 YAML 文件头格式有误时，可能打断其他笔记改名和反链更新、并在编辑期间弹出错误的问题。

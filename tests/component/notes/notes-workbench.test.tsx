@@ -604,14 +604,22 @@ describe("NotesWorkbench", () => {
       entries={[...ENTRIES, {kind: "file", name: "图片.png", path: "图片.png", size: 1, mtime: null}]}
       onDocumentChange={vi.fn()} onOpenPath={onOpenPath} openTabs={["notes/daily.md"]} />);
     const host = screen.getByTestId("notes-prosemirror-host");
-    await user.click(screen.getByRole("button", {name: "图片.png"}));
-    expect(screen.getByRole("region", {name: "图片查看"})).toBeVisible();
+    const fileRow = within(screen.getByRole("tree")).getByRole("button", {name: "图片.png"});
+    await user.click(fileRow);
+    expect(await screen.findByRole("region", {name: "图片查看"})).toBeVisible();
     expect(onOpenPath).not.toHaveBeenCalled();
     expect(host).not.toBeVisible();
+    const tab = within(screen.getByRole("group", {name: "已打开的图片"})).getByRole("button", {name: "图片.png"});
+    expect(tab).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", {name: /^返回笔记 /}));
+    expect(host).toBeVisible();
+    await user.click(tab);
+    expect(await screen.findByRole("region", {name: "图片查看"})).toBeVisible();
     await user.click(screen.getByRole("button", {name: "关闭图片"}));
     expect(screen.getByTestId("notes-prosemirror-host")).toBe(host);
     expect(host).toBeVisible();
-    await user.click(screen.getByRole("button", {name: "图片.png"}));
+    await user.click(fileRow);
+    await screen.findByRole("region", {name: "图片查看"});
     await user.click(screen.getByRole("button", {name: "daily.md"}));
     expect(screen.queryByRole("region", {name: "图片查看"})).not.toBeInTheDocument();
     expect(onOpenPath).toHaveBeenCalledWith("notes/daily.md");

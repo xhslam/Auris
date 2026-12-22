@@ -20,6 +20,7 @@ type Props = Pick<NotesWorkbenchProps,
   onCollapse: () => void;
   onOpenFile?: () => void;
   onOpenCommands?: () => void;
+  onQuickLookImage?: (path: string, siblings: readonly string[]) => void;
 };
 
 const subscribeHydration = () => () => {};

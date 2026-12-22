@@ -16,7 +16,7 @@ import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { NotesImagePreview, isNotesImagePath } from "./notes-image-preview";
+import { getNotesImageAction, isNotesImagePath, type NotesInspectedImage } from "./notes-image-actions";
 import { NotesExplorer, type NotesExplorerHandle } from "./notes-explorer";
 import { NOTES_ROOT_NAVIGATE_EVENT, NOTES_FOLDER_NAVIGATE_EVENT } from "./notes-navigation";
 import { NotesBreadcrumbBar } from "@/components/notes-v2/notes-breadcrumb-bar";
@@ -100,6 +100,9 @@ import { useNiaPickerStore } from "@/features/nia/nia-picker-store";
 const NotesEmbeddedBrowser = lazy(async () => ({
   default: (await import("./notes-embedded-browser")).NotesEmbeddedBrowser,
 }));
+
+const NotesImagePreview = lazy(async () => ({ default: (await import("./notes-image-preview")).NotesImagePreview }));
+const NotesImageInspection = lazy(async () => ({ default: (await import("./notes-image-inspection")).NotesImageInspection }));
 
 type CreateResult = void | Promise<string | null | void>;
 
@@ -480,17 +483,75 @@ export function NotesWorkbench({
       window.removeEventListener("storage", onStorage);
     };
   }, []);
+  const vaultImageRoot = directoryInfo?.vaultPath ?? null;
+  const [imageTabs, setImageTabs] = useState<{ root: string | null; paths: string[] }>({ root: null, paths: [] });
+  const openImageTabs = useMemo(() => {
+    if (imageTabs.root !== vaultImageRoot || imageTabs.paths.length === 0) return [];
+    const open = new Set(imageTabs.paths);
+    const existing = new Set(entries.filter((entry) => entry.kind === "file" && open.has(entry.path)).map((entry) => entry.path));
+    return imageTabs.paths.filter((path) => existing.has(path));
+  }, [entries, imageTabs, vaultImageRoot]);
   const [imagePreview, setImagePreview] = useState<{ path: string; root: string | null; owner: string | null } | null>(null);
   const imagePreviewPath = imagePreview?.root === (directoryInfo?.vaultPath ?? null) && imagePreview?.owner === activePath
     ? imagePreview.path : null;
+  const imageOwner = JSON.stringify([directoryInfo?.vaultPath ?? null, activePath, editorMode]);
+  const [inspection, setInspection] = useState<{ owner: string; image: NotesInspectedImage; returnFocus: HTMLElement | null } | null>(null);
+  const [imageMenu, setImageMenu] = useState<{ owner: string; image: NotesInspectedImage; x: number; y: number; returnFocus: HTMLElement | null } | null>(null);
+  const openImageInspection = (image: NotesInspectedImage, focus?: HTMLElement | null) => {
+    setImageMenu(null);
+    setInspection({ owner: imageOwner, image, returnFocus: focus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null) });
+  };
+  const stepQuickLook = (delta: number) => setInspection((current) => {
+    if (current?.image.kind !== "file") return current;
+    const { path, siblings } = current.image;
+    const index = siblings.indexOf(path);
+    const next = index < 0 ? undefined : siblings[index + delta];
+    return next ? { ...current, image: { ...current.image, path: next } } : current;
+  });
+  const imageMenuRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!imageMenu || imageMenu.owner !== imageOwner) return;
+    const trigger = document.activeElement;
+    imageMenuRef.current?.focus({ preventScroll: true });
+    const dismiss = (event: PointerEvent) => {
+      if (!imageMenuRef.current?.contains(event.target as Node)) setImageMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setImageMenu(null);
+        if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [imageMenu, imageOwner]);
+  // An old modal/menu must never reappear after switching away and back to a note.
+  useEffect(() => {
+    setInspection((state) => state?.owner === imageOwner ? state : null);
+    setImageMenu((state) => state?.owner === imageOwner ? state : null);
+    setImagePreview((state) => state?.root === vaultImageRoot && state?.owner === activePath ? state : null);
+  }, [activePath, imageOwner, vaultImageRoot]);
   const onOpenPath = useCallback((path: string) => {
     if (isNotesImagePath(path)) {
-      setImagePreview({ path, root: directoryInfo?.vaultPath ?? null, owner: activePath });
+      setImageTabs((current) => {
+        const paths = current.root === vaultImageRoot ? current.paths : [];
+        return paths.includes(path) ? current : { root: vaultImageRoot, paths: [...paths, path] };
+      });
+      setImagePreview({ path, root: vaultImageRoot, owner: activePath });
       return;
     }
     setImagePreview(null);
     onOpenDocumentPath(path);
-  }, [activePath, directoryInfo?.vaultPath, onOpenDocumentPath]);
+  }, [activePath, onOpenDocumentPath, vaultImageRoot]);
+  const closeImageTab = (path: string) => {
+    setImageTabs((current) => ({ ...current, paths: current.paths.filter((tab) => tab !== path) }));
+    if (imagePreviewPath === path) setImagePreview(null);
+  };
 
   const activeDocument = getActiveDocument(documents, activePath);
   useLayoutEffect(() => {
@@ -988,9 +1049,35 @@ export function NotesWorkbench({
             onMovePath={onMovePath} onCopyPath={onCopyPath}
             onPickDirectory={onPickDirectory} onRefresh={onRefresh} isLoading={isLoading}
             onOpenCommands={onOpenCommandPaletteChange ? () => onOpenCommandPaletteChange(true) : undefined}
+            onQuickLookImage={(path, siblings) => openImageInspection({ kind: "file", path, siblings })}
             onOpenFile={onOpenFile} onCollapse={() => setExplorerOpen(false)}
           /> : null}
-          <main className="notes-v2__minimal-canvas" style={imagePreviewPath ? { display: "flex", flexDirection: "column" } : undefined}>
+          <main
+            className="notes-v2__minimal-canvas"
+            style={imagePreviewPath ? { display: "flex", flexDirection: "column" } : undefined}
+            onMouseDownCapture={(event) => {
+              if (event.altKey && getNotesImageAction(event, "view")) event.preventDefault();
+            }}
+            onClickCapture={(event) => {
+              const image = getNotesImageAction(event, "view");
+              if (!image) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openImageInspection(image);
+            }}
+            onContextMenuCapture={(event) => {
+              const image = getNotesImageAction(event, "menu");
+              if (!image) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setImageMenu({
+                owner: imageOwner, image,
+                returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                x: Math.max(8, Math.min(event.clientX, window.innerWidth - 188)),
+                y: Math.max(8, Math.min(event.clientY, window.innerHeight - 46)),
+              });
+            }}
+          >
             <div className="notes-v2__editor-navigation">
               {!explorerOpen ? <button className="notes-explorer__reopen" type="button" onClick={() => setExplorerOpen(true)} aria-label="展开文件栏">☰</button> : null}
               <NotesBreadcrumbBar
@@ -998,7 +1085,7 @@ export function NotesWorkbench({
                 vaultName={directoryInfo?.directoryName}
               />
             </div>
-            {imagePreviewPath ? <NotesImagePreview key={`${directoryInfo?.vaultPath}:${imagePreviewPath}`} path={imagePreviewPath} onClose={() => setImagePreview(null)} /> : null}
+            {imagePreviewPath ? <Suspense fallback={<p role="status">正在打开图片…</p>}><NotesImagePreview key={`${directoryInfo?.vaultPath}:${imagePreviewPath}`} path={imagePreviewPath} onClose={() => closeImageTab(imagePreviewPath)} /></Suspense> : null}
             <div style={{ display: imagePreviewPath ? "none" : "contents" }}>
             <NotesWorkbenchCenter
               activeDocument={activeDocument}
@@ -1024,10 +1111,22 @@ export function NotesWorkbench({
               viewPreferences={viewPreferences}
             />
             </div>
+            {imageMenu?.owner === imageOwner ? (
+              <div className="notes-v2__context-menu" role="menu" aria-label="图片操作" style={{ left: imageMenu.x, top: imageMenu.y }}>
+                <button className="notes-v2__context-menu-item" ref={imageMenuRef} role="menuitem" type="button" onClick={() => openImageInspection(imageMenu.image, imageMenu.returnFocus)}>查看图片…</button>
+              </div>
+            ) : null}
+            {inspection?.owner === imageOwner ? (
+              <Suspense fallback={null}><NotesImageInspection image={inspection.image} returnFocus={inspection.returnFocus} onStep={stepQuickLook} onClose={() => setInspection(null)} /></Suspense>
+            ) : null}
             <footer aria-label="正文底栏" className="notes-v2__status-footer">
               <div className="notes-v2__status-track">
                 <NotesWorkbenchBottomLeft
                   onToggleExplorer={() => setExplorerOpen((open) => !open)}
+                  onReturnFromImage={imagePreviewPath ? () => setImagePreview(null) : undefined}
+                  imageTabs={openImageTabs}
+                  activeImagePath={imagePreviewPath}
+                  onCloseImageTab={closeImageTab}
                   activeDocument={activeDocument}
                   activePath={activePath}
                   canGoBack={canGoBack}

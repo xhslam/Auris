@@ -26,66 +26,89 @@
   padding: 24px var(--notes-document-gutter) 48px;
 }
 
-/* Let the image carry the visual weight; zoom and the file name stay in chrome. */
-.notes-v2__image-viewer {
+/* VMark blockImage/block-image.css at 1c9d5b60; use its width cap,
+   preserve the asset's intrinsic ratio and keep true inline images inline. */
+.desktop-app-frame .notes-v2--explorer :is(
+  .notes-v2__editor-host--wysiwyg .ProseMirror img,
+  .notes-v2__reading-pane--remark img,
+  .notes-v2__wechat-preview-canvas img
+) {
+  max-width: 100%;
+  height: auto;
+}
+
+.desktop-app-frame .notes-v2--explorer .notes-v2__cm-image-preview-media {
+  border-radius: 0;
+  cursor: zoom-in;
+}
+
+.notes-v2__image-inspection {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  padding: clamp(10px, 3vw, 36px);
+  border: 0;
+  background: transparent;
+  color: var(--notes-text);
+}
+
+.notes-v2__image-inspection::backdrop {
+  background: rgb(0 0 0 / 0.66);
+}
+
+.notes-v2__image-inspection-content {
   display: flex;
-  flex-direction: column;
-  flex: 1;
+  height: 100%;
   min-height: 0;
   min-width: 0;
-}
-
-.notes-v2__image-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--notes-line);
-  color: var(--notes-muted);
-  font-size: 12px;
-}
-
-.notes-v2__image-name {
-  flex: 1 1 120px;
-  min-width: 0;
   overflow: hidden;
+  border-radius: 8px;
+  background: var(--notes-surface, Canvas);
+}
+
+.notes-v2__image-tabs {
+  display: flex;
+  min-width: 0;
+  max-width: min(30vw, 420px);
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.notes-v2__image-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  border-radius: 999px;
+  color: var(--notes-muted);
+}
+
+.notes-v2__image-tab[data-active], .notes-v2__image-tab:hover {
+  color: var(--notes-ink);
+  background: color-mix(in srgb, var(--notes-ink) 10%, transparent);
+}
+
+.notes-v2__image-tab button {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.3;
+}
+
+.notes-v2__image-tab button:first-child {
+  overflow: hidden;
+  max-width: 14ch;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.notes-v2__image-zoom {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.desktop-app-frame .notes-v2--explorer .notes-v2__image-tools button {
-  min-height: 28px;
-  min-width: 28px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 4px;
-  font: inherit;
-  background: transparent;
-  color: var(--notes-muted);
-  box-shadow: none;
-}
-
-.desktop-app-frame .notes-v2--explorer .notes-v2__image-tools button:is(:hover, [aria-pressed="true"]) {
-  background: color-mix(in srgb, var(--notes-ink) 9%, transparent);
-  color: var(--notes-ink);
-}
-
-.desktop-app-frame .notes-v2--explorer :is(.notes-v2__image-tools button, .notes-v2__image-canvas):focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--notes-ink) 62%, var(--notes-bg));
-  outline-offset: -2px;
-}
-
-.notes-v2__image-percent {
-  min-width: 4ch;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 
 .desktop-app-frame .notes-v2--minimal .notes-v2__editor-heading,

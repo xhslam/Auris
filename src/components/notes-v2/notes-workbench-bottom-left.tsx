@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Plus } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, Plus, X } from "@phosphor-icons/react";
 
 import { useCallback } from "react";
 import { NotesFileTree } from "@/components/notes-v2/notes-file-tree";
@@ -13,6 +13,10 @@ import type { VaultEntry } from "@/features/notes/vault/vault-types";
 type NotesWorkbenchBottomLeftProps = {
   activeDocument: NoteDocument | null;
   activePath: string | null;
+  activeImagePath?: string | null;
+  imageTabs?: readonly string[];
+  onCloseImageTab?: (path: string) => void;
+  onReturnFromImage?: () => void;
   canGoBack?: boolean;
   canGoForward?: boolean;
   directoryInfo?: NotesDirectoryInfo;
@@ -43,6 +47,10 @@ function getDocumentTitle(document: NoteDocument | null) {
 export function NotesWorkbenchBottomLeft({
   activeDocument,
   activePath,
+  activeImagePath,
+  imageTabs = [],
+  onCloseImageTab,
+  onReturnFromImage,
   canGoBack = false,
   canGoForward = false,
   directoryInfo,
@@ -107,10 +115,11 @@ export function NotesWorkbenchBottomLeft({
         <ArrowRight aria-hidden="true" size={14} />
       </button>
       <button
-        aria-label={`Open workspace switcher for ${getDocumentTitle(activeDocument)}`}
+        aria-label={onReturnFromImage ? `返回笔记 ${getDocumentTitle(activeDocument)}` : `Open workspace switcher for ${getDocumentTitle(activeDocument)}`}
         className="notes-v2__active-note-pill"
         onClick={() => {
-          if (onToggleExplorer) onToggleExplorer();
+          if (onReturnFromImage) onReturnFromImage();
+          else if (onToggleExplorer) onToggleExplorer();
           else setOpenPopover(openPopover === "workspace" ? null : "workspace");
         }}
         suppressHydrationWarning
@@ -121,6 +130,15 @@ export function NotesWorkbenchBottomLeft({
           {getDocumentTitle(activeDocument)}
         </span>
       </button>
+      {imageTabs.length ? <div aria-label="已打开的图片" className="notes-v2__image-tabs" role="group">
+        {imageTabs.map((path) => {
+          const name = path.split("/").at(-1) ?? path;
+          return <span className="notes-v2__image-tab" data-active={activeImagePath === path || undefined} key={path}>
+            <button type="button" aria-pressed={activeImagePath === path} title={path} onClick={() => onOpenPath(path)}>{name}</button>
+            <button type="button" aria-label={`关闭图片标签 ${name}`} onClick={() => onCloseImageTab?.(path)}><X size={11} aria-hidden="true" /></button>
+          </span>;
+        })}
+      </div> : null}
       <button
         aria-label={NOTES_UI_COPY.headerActions.newNote}
         className="notes-v2__corner-icon"

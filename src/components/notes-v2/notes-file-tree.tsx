@@ -12,7 +12,7 @@ import {
   useEffect,
   useCallback,
 } from "react";
-import { isNotesImagePath } from "./notes-image-preview";
+import { isNotesImagePath } from "./notes-image-actions";
 import { NOTES_UI_COPY } from "@/components/notes-v2/notes-ui-copy";
 import {
   NotesFileTreeContextMenu,
@@ -50,6 +50,7 @@ export type NotesFileTreeProps = {
   revealPath?: string | null;
   onRevealed?: () => void;
   onOpenPath: (path: string) => void;
+  onQuickLookImage?: (path: string, siblings: readonly string[]) => void;
   onCreateNoteInPath?: (folderPath: string) => void;
   onCopyPath?: (path: string) => void;
   onCreateFolderInPath?: (parentPath: string) => void;
@@ -271,6 +272,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
       revealPath,
       onRevealed,
       onOpenPath,
+      onQuickLookImage,
       onCreateNoteInPath,
       onCopyPath,
       onCreateFolderInPath,
@@ -567,6 +569,21 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
             setFocusedIndex(flattened.length - 1);
             break;
           }
+          case " ": {
+            const target = (event.target as HTMLElement).closest<HTMLElement>("[data-image-path]");
+            const candidate = target?.dataset.imagePath ??
+              (event.target === event.currentTarget ? flattened[nextIndex]?.node.path : undefined);
+            if (candidate && onQuickLookImage && isNotesImagePath(candidate) &&
+                !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+              event.preventDefault();
+              const parent = candidate.slice(0, candidate.lastIndexOf("/") + 1);
+              const siblings = flattened.flatMap(({ node }) =>
+                node.kind !== "directory" && isNotesImagePath(node.path) &&
+                node.path.slice(0, node.path.lastIndexOf("/") + 1) === parent ? [node.path] : []);
+              onQuickLookImage(candidate, siblings);
+            }
+            break;
+          }
           case "Enter": {
             event.preventDefault();
             const currentItem = flattened[nextIndex];
@@ -581,7 +598,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
           }
         }
       },
-      [activePath, flattened, focusedIndex, onOpenPath, toggleFolder],
+      [activePath, flattened, focusedIndex, onOpenPath, onQuickLookImage, toggleFolder],
     );
 
     const handleBlankAreaContextMenu = useCallback(
@@ -747,6 +764,7 @@ export const NotesFileTree = forwardRef<NotesFileTreeHandle, NotesFileTreeProps>
                       className="notes-v2__tree-file"
                       data-active={activePath === node.path ? "true" : "false"}
                       data-kind={node.displayKind ?? undefined}
+                      data-image-path={isNotesImagePath(node.path) ? node.path : undefined}
                       disabled={!canOpen}
                       draggable={Boolean(onMovePath) && isEditable}
                       onClick={

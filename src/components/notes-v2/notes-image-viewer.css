@@ -1,0 +1,136 @@
+.notes-v2__image-viewer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--notes-bg, Canvas);
+  color: var(--notes-ink, CanvasText);
+}
+
+.notes-v2__image-tools {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px clamp(12px, 2vw, 24px);
+  color: var(--notes-muted, GrayText);
+  font-size: 12px;
+}
+
+.notes-v2__image-name {
+  flex: 1 1 102px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notes-v2__image-zoom,
+.notes-image-viewer__presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.notes-v2__image-zoom {
+  gap: 2px 5px;
+}
+
+.notes-v2__image-viewer button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+}
+
+.notes-v2__image-viewer button:not(:disabled):is(:hover, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--notes-ink, CanvasText) 9%, transparent);
+  color: var(--notes-ink, CanvasText);
+}
+
+.notes-v2__image-viewer button:disabled {
+  opacity: .44;
+}
+
+.notes-v2__image-viewer :is(button, .notes-v2__image-canvas):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--notes-ink, CanvasText) 62%, var(--notes-bg, Canvas));
+  outline-offset: -2px;
+}
+
+.notes-v2__image-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  margin: 0 clamp(12px, 2vw, 24px);
+  touch-action: none;
+}
+
+.notes-v2__image-canvas[data-draggable] { cursor: grab; }
+.notes-v2__image-canvas[data-dragging] { cursor: grabbing; }
+
+.notes-v2__image-viewer .notes-image-viewer__picture {
+  position: absolute;
+  display: block;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  pointer-events: none;
+  user-select: none;
+  transform-origin: center center;
+}
+
+.notes-image-viewer__metadata {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 12px 10px;
+  color: var(--notes-muted, GrayText);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.notes-image-viewer__notice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--notes-muted, GrayText);
+  font-size: 13px;
+}
+
+/* VMark MediaView.css checkerboard, mapped to the current Auris theme. */
+.notes-v2__image-canvas[data-transparency-grid] {
+  --notes-image-grid: color-mix(in srgb, var(--notes-ink, CanvasText) 4%, transparent);
+  background-image:
+    linear-gradient(45deg, var(--notes-image-grid) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--notes-image-grid) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--notes-image-grid) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--notes-image-grid) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}

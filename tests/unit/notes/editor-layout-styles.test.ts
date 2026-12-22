@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const globalsCssPath = path.join(process.cwd(), "src", "app", "globals.css");
+const documentCssPath = path.join(process.cwd(), "src", "components", "notes-v2", "notes-document-presentation.css");
 const redesignCssPath = path.join(process.cwd(), "src", "styles", "auris-redesign.css");
 
 describe("notes editor layout styles", () => {
@@ -47,14 +48,15 @@ describe("notes editor layout styles", () => {
     expect(css).toMatch(/\.notes-v2__nia-overlay\[hidden\]\s*\{[^}]*display:\s*none/);
   });
 
-  it("scrolls oversized images inside their own paragraph, not the whole note", () => {
-    const css = readFileSync(globalsCssPath, "utf-8");
+  it("fits wide images to the document column without distorting them or creating a horizontal scroller", () => {
+    const css = readFileSync(documentCssPath, "utf-8");
+    const globals = readFileSync(globalsCssPath, "utf-8");
 
     expect(css).toMatch(
-      /\.desktop-app-frame\s+\.notes-v2__editor-host--wysiwyg\s+\.ProseMirror\s*>\s*p:has\(>\s+img:only-child\)\s*\{[^}]*overflow-x:\s*auto/,
+      /\.notes-v2--explorer\s+:is\([^)]*\.ProseMirror\s+img[^)]*\.notes-v2__reading-pane--remark\s+img[^)]*\.notes-v2__wechat-preview-canvas\s+img[^)]*\)\s*\{[^}]*max-width:\s*100%[^}]*height:\s*auto/,
     );
-    expect(css).toMatch(
-      /\.desktop-app-frame\s+\.notes-v2__editor-host--wysiwyg\s+\.ProseMirror\s*>\s*p:has\(>\s+img:only-child\)\s*>\s+img\s*\{[^}]*max-width:\s*none/,
+    expect(globals).not.toMatch(
+      /\.ProseMirror\s*>\s*p:has\(>\s+img:only-child\)[^{]*\{[^}]*(?:overflow-x:\s*auto|max-width:\s*none)/,
     );
   });
 });
