@@ -2,7 +2,9 @@
 set -eu
 unset CDPATH NODE_OPTIONS NODE_PATH
 here=$(cd -P -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
-exe="$here/../MacOS/Auris"
+# The main executable registers as a regular Dock application even in Node mode.
+# Electron’s signed LSUIElement helper runs the same Node/ASAR runtime without a Dock icon.
+exe="$here/../Frameworks/Auris Helper.app/Contents/MacOS/Auris Helper"
 entry="$here/app.asar/electron/auris-notes-mcp-server.mjs"
 if [ ! -x "$exe" ] || [ ! -f "$here/app.asar" ]; then
   printf '%s\n' 'Auris MCP: incomplete app bundle' >&2

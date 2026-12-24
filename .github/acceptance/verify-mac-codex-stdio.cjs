@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { parse, stringify } = require("smol-toml");
-const { installMcpClient } = require("../../electron/auris-mcp-installer.cjs");
+const { installMcpClient, migrateLegacyMacCodexEntry } = require("../../electron/auris-mcp-installer.cjs");
 
 (async () => {
   assert.equal(process.platform, "darwin");
@@ -32,23 +32,26 @@ const { installMcpClient } = require("../../electron/auris-mcp-installer.cjs");
     const swift = path.join(root, "window.swift");
     const probe = path.join(root, "window-probe");
     fs.writeFileSync(swift, [
-      'import Foundation', 'import CoreGraphics',
+      'import Foundation', 'import CoreGraphics', 'import AppKit',
       'let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []',
-      'print(windows.filter { info in',
+      'let visible = windows.filter { info in',
       '  guard (info[kCGWindowOwnerName as String] as? String)?.hasPrefix("Auris") == true,',
       '        (info[kCGWindowLayer as String] as? Int) == 0,',
       '        let bounds = info[kCGWindowBounds as String] as? [String: Any],',
       '        let width = bounds["Width"] as? NSNumber, let height = bounds["Height"] as? NSNumber else { return false }',
       '  return width.intValue >= 320 && height.intValue >= 200',
-      '}.count)'
+      '}.count',
+      'let dock = NSWorkspace.shared.runningApplications.filter { ($0.bundleIdentifier == "com.auris.desktop" || ($0.localizedName ?? "").hasPrefix("Auris")) && $0.activationPolicy == .regular }.count',
+      'print(visible, dock)'
     ].join("\n"));
     execFileSync("swiftc", [swift, "-o", probe]);
-    const windows = () => Number(execFileSync(probe, [], { encoding: "utf8", timeout: 3000 }).trim());
+    const counts = () => execFileSync(probe, [], { encoding: "utf8", timeout: 3000 }).trim().split(/\s+/).map(Number);
+    const windows = () => counts().reduce((a, b) => a + b, 0);
     assert.equal(windows(), 0, "runner must start with no Auris window");
     const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: path.join(home, ".codex"), TMPDIR: root };
     desktop = spawn(exe, [], { env, cwd: home, stdio: "ignore" });
-    for (let i = 0; i < 100 && windows() === 0 && desktop.exitCode === null; i++) await sleep(200);
-    assert.ok(windows() >= 1, "positive control: normal launch must open an Auris window");
+    for (let i = 0; i < 100 && counts()[0] === 0 && desktop.exitCode === null; i++) await sleep(200);
+    assert.ok(counts()[0] >= 1, "positive control: normal launch must open an Auris window");
     if (desktop.exitCode === null) {
       const exited = new Promise((resolve) => desktop.once("exit", resolve));
       desktop.kill("SIGTERM");
@@ -60,8 +63,8 @@ const { installMcpClient } = require("../../electron/auris-mcp-installer.cjs");
     const opts = { home, platform: "darwin", env, execPath: exe, serverScriptPath: script };
     await installMcpClient("codex-cli", opts);
     assert.equal(parse(fs.readFileSync(config, "utf8")).mcp_servers["auris-notes"].command, exe);
-    const repaired = await installMcpClient("codex-cli", { ...opts, codexStdioLauncher: command });
-    assert.ok(repaired.backupPath);
+    const repaired = await migrateLegacyMacCodexEntry({ ...opts, codexStdioLauncher: command });
+    assert.ok(repaired);
     const entry = parse(fs.readFileSync(config, "utf8")).mcp_servers["auris-notes"];
     assert.equal(entry.command, command);
     assert.ok(!entry.args?.length);
@@ -112,7 +115,7 @@ const { installMcpClient } = require("../../electron/auris-mcp-installer.cjs");
     assert.equal(result, 0, (output + "\n" + errors).slice(-3200));
     assert.ok(output.includes("turn.completed") && requests > 0, "the unrelated Codex task must complete");
     assert.ok(advertised, "actual Codex must initialize MCP and expose the Auris tool");
-    assert.equal(Math.max(peak, windows()), 0, "Auris desktop became visible during Codex task");
+    assert.equal(Math.max(peak, windows()), 0, "Auris window or regular Dock application appeared during Codex task");
     console.log("AURIS_CODEX_NATIVE_ACCEPTANCE", JSON.stringify({ passed: true, codex: execFileSync("codex", ["--version"], { encoding: "utf8" }).trim(), windows: peak, normalDesktopLaunch: true, toolAdvertised: advertised, mockProvider: true }));
   } finally {
     if (monitor) clearInterval(monitor);

@@ -463,7 +463,9 @@ async function applyTomlChange(definition, mutate, options) {
     }
     const lines = content === "" ? [] : content.split("\n");
     const block = locateTomlBlock(lines);
-    const nextEntry = mutate(getTomlServerEntry(parsed.value));
+    const currentEntry = getTomlServerEntry(parsed.value);
+    const nextEntry = mutate(currentEntry);
+    if (nextEntry === currentEntry) return rawContent;
 
     let nextLines;
     if (nextEntry == null) {
@@ -617,6 +619,24 @@ async function installMcpClient(clientId, options) {
   return { backupPath, clientId, configPath: definition.configPath, ok: true };
 }
 
+// Upgrade only a recognizable Auris-owned legacy Codex entry.  Never
+// create an integration, change credentials, enable a disabled server, or
+// overwrite a custom command. Re-evaluate within the compare-and-swap retry.
+async function migrateLegacyMacCodexEntry(options) {
+  if (!options.codexStdioLauncher || (options.platform ?? process.platform) !== "darwin") return null;
+  await fs.promises.access(options.codexStdioLauncher, fs.constants.X_OK);
+  const definition = findClientDefinition("codex-cli", options);
+  return applyTomlChange(definition, entry => {
+    if (entry?.command !== options.execPath ||
+        !Array.isArray(entry.args) || entry.args[0] !== options.serverScriptPath) return entry;
+    return {
+      ...entry,
+      command: options.codexStdioLauncher,
+      args: entry.args.filter(arg => !isOwnedScriptArgument(arg)),
+    };
+  }, options);
+}
+
 async function removeMcpClient(clientId, options) {
   const definition = findClientDefinition(clientId, options);
 
@@ -643,5 +663,6 @@ module.exports = {
   getClientDefinitions,
   installMcpClient,
   listMcpClients,
+  migrateLegacyMacCodexEntry,
   removeMcpClient,
 };
