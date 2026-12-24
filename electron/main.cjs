@@ -61,6 +61,7 @@ const {
 const {
   installMcpClient,
   listMcpClients,
+  migrateLegacyMacCodexEntry,
   removeMcpClient,
 } = require("./auris-mcp-installer.cjs");
 const { buildCcSwitchImportLink } = require("./ccswitch-link.cjs");
@@ -2595,8 +2596,8 @@ async function getNotesMcpServerInfo() {
     ...getNotesMcpBridge().getServerInfo(),
     policy: desktopConfig.mcp,
     ccSwitchLink: buildCcSwitchImportLink(
-      installerOptions.execPath,
-      [installerOptions.serverScriptPath],
+      installerOptions.codexStdioLauncher || installerOptions.execPath,
+      installerOptions.codexStdioLauncher ? [] : [installerOptions.serverScriptPath],
     ),
   };
 }
@@ -5436,6 +5437,13 @@ app.whenReady().then(async () => {
   desktopHandlersReady.resolve();
   await ensureMainWindow();
   desktopStartupFinished = true;
+  // Existing installations may still point Codex straight at the UI executable.
+  // Only repair our known legacy entry, after the first window is ready.
+  if (app.isPackaged && process.platform === "darwin") {
+    void migrateLegacyMacCodexEntry(getMcpInstallerOptions()).catch(() => {
+      writeStartupLog("notes-mcp:legacy-codex-migration-failed");
+    });
+  }
   phaseStart = performance.now();
   initializeBrowserSubsystem(nextServerUrl);
   await browserWindowManager?.attachEmbeddedHost?.({ hostWindow: mainWindow });

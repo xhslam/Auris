@@ -1,8 +1,13 @@
 name: Verify macOS Codex background launcher
 on:
-  push:
-    branches: [fix/macos-codex-stdio-launcher]
-    paths: ['.github/acceptance/verify-mac-codex-stdio.cjs']
+  pull_request:
+    paths:
+      - 'build/auris-notes-mcp'
+      - 'electron/auris-mcp-installer.cjs'
+      - 'electron/main.cjs'
+      - 'scripts/prepare-macos-mcp-launcher.cjs'
+      - '.github/acceptance/verify-mac-codex-stdio.cjs'
+      - '.github/workflows/verify-mac-codex-stdio.yml'
 permissions:
   contents: read
 jobs:
@@ -19,7 +24,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx vitest run tests/unit/notes/mcp-installer.test.ts tests/unit/electron/auris-mcp-boot.property.test.ts
+      - run: npx vitest run tests/unit/notes/mcp-installer.test.ts tests/unit/notes/mcp-macos-background-migration.test.ts tests/unit/notes/mcp-macos-launcher.test.ts tests/unit/electron/auris-mcp-boot.property.test.ts
       - run: npm run desktop:island:build && npm run build && npm run desktop:assemble
       - run: npx electron-builder --mac dmg --arm64 --publish never --config.mac.identity=-
       - run: npm exec --yes --package=@openai/codex@0.172.0-alpha.2 -- node .github/acceptance/verify-mac-codex-stdio.cjs
